@@ -4,6 +4,16 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy_scope:
+        description: "What to build & deploy"
+        type: choice
+        default: all
+        options:
+          - all
+          - web-only
+          - mobile-only
+          - auto
 
 permissions:
   contents: read
@@ -13,14 +23,80 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  detect-changes:
+    name: Smart Change Detection
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      admin: ${{ steps.filter.outputs.admin }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+      any: ${{ steps.filter.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - id: filter
+        run: |
+          set -euo pipefail
+          SCOPE="${{ inputs.deploy_scope || 'auto' }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            case "$SCOPE" in
+              all)
+                echo "backend=true" >> "$GITHUB_OUTPUT"
+                echo "admin=true" >> "$GITHUB_OUTPUT"
+                echo "mobile=true" >> "$GITHUB_OUTPUT"
+                echo "any=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              web-only)
+                echo "backend=true" >> "$GITHUB_OUTPUT"
+                echo "admin=true" >> "$GITHUB_OUTPUT"
+                echo "mobile=false" >> "$GITHUB_OUTPUT"
+                echo "any=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              mobile-only)
+                echo "backend=false" >> "$GITHUB_OUTPUT"
+                echo "admin=false" >> "$GITHUB_OUTPUT"
+                echo "mobile=true" >> "$GITHUB_OUTPUT"
+                echo "any=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+          fi
+
+          BEFORE="${{ github.event.before }}"
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            FILES=$(git diff-tree --no-commit-id --name-only -r HEAD)
+          else
+            FILES=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+          fi
+
+          echo "Changed files in this push:"
+          echo "$FILES"
+
+          BACKEND=$(echo "$FILES" | grep -qE '^(backend/|infra/hostinger/deploy-backend\.sh|\.github/workflows/deploy-hostinger\.yml)' && echo true || echo false)
+          ADMIN=$(echo "$FILES" | grep -qE '^(admin/|infra/hostinger/public_html\.htaccess|infra/hostinger/laravel-api\.php|\.github/workflows/deploy-hostinger\.yml)' && echo true || echo false)
+          MOBILE=$(echo "$FILES" | grep -qE '^mobile/' && echo true || echo false)
+          ANY=$( [ "$BACKEND" = "true" ] || [ "$ADMIN" = "true" ] || [ "$MOBILE" = "true" ] && echo true || echo false )
+
+          echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
+          echo "admin=$ADMIN" >> "$GITHUB_OUTPUT"
+          echo "mobile=$MOBILE" >> "$GITHUB_OUTPUT"
+          echo "any=$ANY" >> "$GITHUB_OUTPUT"
+          echo "Plan => backend=$BACKEND | admin=$ADMIN | mobile=$MOBILE | any=$ANY"
+
   test-backend:
     name: Verify Laravel 13 Backend
+    needs: detect-changes
+    if: needs.detect-changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup PHP 8.4
         uses: shivammathur/setup-php@v2
@@ -28,6 +104,14 @@ jobs:
           php-version: "8.4"
           extensions: mbstring, pdo_sqlite, sodium, intl, bcmath
           coverage: none
+
+      - name: Cache Composer packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.composer/cache/files
+          key: composer-${{ runner.os }}-php84-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-php84-
 
       - name: Install Composer dependencies
         run: composer install --no-interaction --prefer-dist --optimize-autoloader
@@ -44,22 +128,33 @@ jobs:
 
   build-admin:
     name: Build Static Next.js 16 Admin & Download Page
+    needs: detect-changes
+    if: needs.detect-changes.outputs.admin == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: admin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 24 (with npm cache)
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: admin/package-lock.json
 
+      - name: Cache Next.js build cache
+        uses: actions/cache@v6
+        with:
+          path: admin/.next/cache
+          key: nextjs-prod-${{ runner.os }}-${{ hashFiles('admin/package-lock.json') }}-${{ hashFiles('admin/src/**') }}
+          restore-keys: |
+            nextjs-prod-${{ runner.os }}-${{ hashFiles('admin/package-lock.json') }}-
+            nextjs-prod-${{ runner.os }}-
+
       - name: Install npm dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Export static bundle for same-origin /api/v1
         env:
@@ -82,7 +177,7 @@ jobs:
         run: tar -czf ../admin-dist.tar.gz -C out .
 
       - name: Upload static admin artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: admin-static-dist
           path: admin-dist.tar.gz
@@ -90,13 +185,14 @@ jobs:
 
   build-release-apk:
     name: Build Signed Android Release APK
+    needs: detect-changes
+    if: needs.detect-changes.outputs.mobile == 'true' && github.repository == 'noursh26/fajr'
     runs-on: ubuntu-latest
-    if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.repository == 'noursh26/fajr'
     defaults:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Java 21
         uses: actions/setup-java@v5
@@ -104,21 +200,30 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Flutter (stable + cache)
+      - name: Setup Flutter (stable + SDK cache)
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
+      - name: Cache Dart Pub packages
+        uses: actions/cache@v6
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-release-${{ runner.os }}-${{ hashFiles('mobile/pubspec.yaml', 'mobile/tool/configure_android_release.py') }}
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('mobile/pubspec.yaml') }}
           restore-keys: |
-            gradle-release-${{ runner.os }}-
+            pub-${{ runner.os }}-
+
+      - name: Cache Android NDK (avoids 90s re-download/unzip)
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/lib/android/sdk/ndk
+          key: android-ndk-${{ runner.os }}-v1
+
+      - name: Setup Gradle with official Build & Dependency Cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-home-cache-cleanup: true
 
       - name: Generate Android wrapper & configure Release signing
         env:
@@ -201,7 +306,7 @@ jobs:
           PYEOF
 
       - name: Upload signed Release APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fajr-release-apk
           path: apk-dist/
@@ -212,22 +317,31 @@ jobs:
         run: rm -f android/app/fajr-release.jks android/key.properties
 
   deploy-production:
-    name: Atomic Deploy Backend, Admin & Release APK to Hostinger
+    name: Atomic Deploy to Hostinger
     runs-on: ubuntu-latest
-    needs: [test-backend, build-admin, build-release-apk]
-    if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.repository == 'noursh26/fajr'
+    needs: [detect-changes, test-backend, build-admin, build-release-apk]
+    if: |
+      always() &&
+      github.repository == 'noursh26/fajr' &&
+      (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
+      needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.any == 'true' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     environment:
       name: production
       url: ${{ vars.PRODUCTION_URL }}
     steps:
       - name: Download verified static admin artifact
-        uses: actions/download-artifact@v4
+        if: needs.detect-changes.outputs.admin == 'true'
+        uses: actions/download-artifact@v8
         with:
           name: admin-static-dist
           path: .
 
       - name: Download signed Release APK bundle
-        uses: actions/download-artifact@v4
+        if: needs.detect-changes.outputs.mobile == 'true'
+        uses: actions/download-artifact@v8
         with:
           name: fajr-release-apk
           path: apk-dist
@@ -245,24 +359,30 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
-      - name: Upload static admin & signed Release APK over SCP
+      - name: Upload changed artifacts over SCP
         env:
           SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
           SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
           SSH_USER: ${{ secrets.HOSTINGER_SSH_USER }}
           APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
+          DEPLOY_ADMIN: ${{ needs.detect-changes.outputs.admin }}
+          DEPLOY_MOBILE: ${{ needs.detect-changes.outputs.mobile }}
         run: |
           set -euo pipefail
-          VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
-          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
-            "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
-          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
-            admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
-          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
-            "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
-            "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/apk/"
+          SSH_OPTS=(-i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes)
+          ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
 
-      - name: Deploy backend + atomic static frontend & Release APK swap
+          if [ "$DEPLOY_ADMIN" = "true" ]; then
+            scp "${SSH_OPTS[@]}" -P "$SSH_PORT" admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
+          fi
+
+          if [ "$DEPLOY_MOBILE" = "true" ]; then
+            VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
+            scp "${SSH_OPTS[@]}" -P "$SSH_PORT" "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
+              "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/apk/"
+          fi
+
+      - name: Atomic remote deploy on Hostinger (smart Composer cache & zero-downtime swap)
         env:
           SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
           SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
@@ -270,12 +390,19 @@ jobs:
           APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
           PUBLIC_HTML_DIR: ${{ secrets.HOSTINGER_PUBLIC_HTML_DIR }}
           DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_BACKEND: ${{ needs.detect-changes.outputs.backend }}
+          DEPLOY_ADMIN: ${{ needs.detect-changes.outputs.admin }}
+          DEPLOY_MOBILE: ${{ needs.detect-changes.outputs.mobile }}
         run: |
           set -euo pipefail
-          VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
+          VERSIONED_APK=""
+          if [ "$DEPLOY_MOBILE" = "true" ]; then
+            VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
+          fi
+
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
             "${SSH_USER}@${SSH_HOST}" \
-            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' VERSIONED_APK='${VERSIONED_APK}' bash -s" <<'REMOTE_EOF'
+            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" <<'REMOTE_EOF'
           set -euo pipefail
 
           exec 9>"/tmp/fajr-deploy.lock"
@@ -295,73 +422,89 @@ jobs:
           git fetch --depth 1 origin "$DEPLOY_SHA"
           git reset --hard FETCH_HEAD
 
-          echo "[deploy] Updating Laravel 13 backend with PHP $($PHP_BIN -r 'echo PHP_VERSION;')..."
-          cd "$APP_DIR/backend"
-          test -f .env || { echo "[deploy] ERROR: missing production .env" >&2; exit 1; }
-          chmod 600 .env
-          mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
-          chmod -R 775 storage bootstrap/cache
+          if [ "$DEPLOY_BACKEND" = "true" ]; then
+            echo "[deploy] Updating Laravel 13 backend with PHP $($PHP_BIN -r 'echo PHP_VERSION;')..."
+            cd "$APP_DIR/backend"
+            test -f .env || { echo "[deploy] ERROR: missing production .env" >&2; exit 1; }
+            chmod 600 .env
+            mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
+            chmod -R 775 storage bootstrap/cache
 
-          COMPOSER_MEMORY_LIMIT=-1 \
-          COMPOSER_MAX_PARALLEL_PROCESSES=1 \
-          COMPOSER_MAX_PARALLEL_HTTP=2 \
-          "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+            LOCK_SHA=$(sha256sum composer.lock | awk '{print $1}')
+            PREV_SHA=$(cat .last_composer_lock.sha256 2>/dev/null || true)
+            if [ ! -f vendor/autoload.php ] || [ "$LOCK_SHA" != "$PREV_SHA" ]; then
+              echo "[deploy] composer.lock changed — installing production dependencies..."
+              COMPOSER_MEMORY_LIMIT=-1 \
+              COMPOSER_MAX_PARALLEL_PROCESSES=1 \
+              COMPOSER_MAX_PARALLEL_HTTP=2 \
+              "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+              echo "$LOCK_SHA" > .last_composer_lock.sha256
+            else
+              echo "[deploy] composer.lock unchanged — skipping Composer install (fast path)!"
+            fi
 
-          "$PHP_BIN" artisan config:clear
-          "$PHP_BIN" artisan route:clear
-          "$PHP_BIN" artisan migrate --force
-          "$PHP_BIN" artisan optimize:clear
-          "$PHP_BIN" artisan config:cache
-          "$PHP_BIN" artisan route:cache
-          "$PHP_BIN" artisan event:cache
+            "$PHP_BIN" artisan config:clear
+            "$PHP_BIN" artisan route:clear
+            "$PHP_BIN" artisan migrate --force
+            "$PHP_BIN" artisan optimize:clear
+            "$PHP_BIN" artisan config:cache
+            "$PHP_BIN" artisan route:cache
+            "$PHP_BIN" artisan event:cache
 
-          echo "[deploy] Verifying ML-DSA-65 + SHA3-256 audit chain integrity..."
-          AUDIT_JSON=$("$PHP_BIN" artisan tinker --execute='echo json_encode(app(\App\Services\PostQuantumAuditService::class)->verifyChain());')
-          echo "[deploy] Audit result: $AUDIT_JSON"
-          echo "$AUDIT_JSON" | grep -q '"valid":true' || { echo "[deploy] ERROR: PQC audit chain verification failed!" >&2; exit 1; }
-
-          echo "[deploy] Staging and publishing static Next.js Admin + Download Page + LiteSpeed bridge..."
-          STAGE_DIR="$APP_DIR/.deploy-tmp/stage-${DEPLOY_SHA}"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
-          tar -xzf "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" -C "$STAGE_DIR"
-          cp "$APP_DIR/infra/hostinger/laravel-api.php" "$STAGE_DIR/laravel-api.php"
-          cp "$APP_DIR/infra/hostinger/public_html.htaccess" "$STAGE_DIR/.htaccess"
-
-          test -f "$STAGE_DIR/index.html"
-          test -f "$STAGE_DIR/privacy/index.html"
-          test -f "$STAGE_DIR/download/index.html"
-          test -f "$STAGE_DIR/laravel-api.php"
-          test -f "$STAGE_DIR/.htaccess"
-
-          if command -v rsync >/dev/null 2>&1; then
-            rsync -a --delete --exclude='downloads' "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
-          else
-            find "$PUBLIC_HTML_DIR" -mindepth 1 -maxdepth 1 ! -name 'downloads' -exec rm -rf {} +
-            cp -a "$STAGE_DIR/." "$PUBLIC_HTML_DIR/"
+            echo "[deploy] Verifying ML-DSA-65 + SHA3-256 audit chain integrity..."
+            AUDIT_JSON=$("$PHP_BIN" artisan tinker --execute='echo json_encode(app(\App\Services\PostQuantumAuditService::class)->verifyChain());')
+            echo "[deploy] Audit result: $AUDIT_JSON"
+            echo "$AUDIT_JSON" | grep -q '"valid":true' || { echo "[deploy] ERROR: PQC audit chain verification failed!" >&2; exit 1; }
           fi
 
-          echo "[deploy] Atomically publishing signed Release APK (${VERSIONED_APK}) + release.json..."
-          DL_DIR="${PUBLIC_HTML_DIR}/downloads"
-          mkdir -p "$DL_DIR"
-          mv -f "$APP_DIR/.deploy-tmp/apk/${VERSIONED_APK}" "${DL_DIR}/${VERSIONED_APK}.tmp"
-          mv -f "${DL_DIR}/${VERSIONED_APK}.tmp" "${DL_DIR}/${VERSIONED_APK}"
-          cp -f "${DL_DIR}/${VERSIONED_APK}" "${DL_DIR}/fajr-latest.apk.tmp"
-          mv -f "${DL_DIR}/fajr-latest.apk.tmp" "${DL_DIR}/fajr-latest.apk"
-          mv -f "$APP_DIR/.deploy-tmp/apk/release.json" "${DL_DIR}/release.json.tmp"
-          mv -f "${DL_DIR}/release.json.tmp" "${DL_DIR}/release.json"
-          chmod 644 "${DL_DIR}/${VERSIONED_APK}" "${DL_DIR}/fajr-latest.apk" "${DL_DIR}/release.json"
+          if [ "$DEPLOY_ADMIN" = "true" ]; then
+            echo "[deploy] Staging and publishing static Next.js Admin + Download Page + LiteSpeed bridge..."
+            STAGE_DIR="$APP_DIR/.deploy-tmp/stage-${DEPLOY_SHA}"
+            rm -rf "$STAGE_DIR"
+            mkdir -p "$STAGE_DIR"
+            tar -xzf "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" -C "$STAGE_DIR"
+            cp "$APP_DIR/infra/hostinger/laravel-api.php" "$STAGE_DIR/laravel-api.php"
+            cp "$APP_DIR/infra/hostinger/public_html.htaccess" "$STAGE_DIR/.htaccess"
 
-          # Retain only the 2 most recent versioned APKs (+ fajr-latest.apk) to keep disk tidy
-          (cd "$DL_DIR" && ls -1t fajr-v*.apk 2>/dev/null | tail -n +3 | xargs -r rm -f)
+            test -f "$STAGE_DIR/index.html"
+            test -f "$STAGE_DIR/privacy/index.html"
+            test -f "$STAGE_DIR/download/index.html"
+            test -f "$STAGE_DIR/laravel-api.php"
+            test -f "$STAGE_DIR/.htaccess"
 
-          rm -rf "$STAGE_DIR" "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" "$APP_DIR/.deploy-tmp/apk"
-          echo "[deploy] Remote deploy + Release APK publication completed cleanly for ${DEPLOY_SHA}."
+            if command -v rsync >/dev/null 2>&1; then
+              rsync -a --delete --exclude='downloads' "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
+            else
+              find "$PUBLIC_HTML_DIR" -mindepth 1 -maxdepth 1 ! -name 'downloads' -exec rm -rf {} +
+              cp -a "$STAGE_DIR/." "$PUBLIC_HTML_DIR/"
+            fi
+            rm -rf "$STAGE_DIR" "$APP_DIR/.deploy-tmp/admin-dist.tar.gz"
+          fi
+
+          if [ "$DEPLOY_MOBILE" = "true" ]; then
+            echo "[deploy] Atomically publishing signed Release APK (${VERSIONED_APK}) + release.json..."
+            DL_DIR="${PUBLIC_HTML_DIR}/downloads"
+            mkdir -p "$DL_DIR"
+            mv -f "$APP_DIR/.deploy-tmp/apk/${VERSIONED_APK}" "${DL_DIR}/${VERSIONED_APK}.tmp"
+            mv -f "${DL_DIR}/${VERSIONED_APK}.tmp" "${DL_DIR}/${VERSIONED_APK}"
+            cp -f "${DL_DIR}/${VERSIONED_APK}" "${DL_DIR}/fajr-latest.apk.tmp"
+            mv -f "${DL_DIR}/fajr-latest.apk.tmp" "${DL_DIR}/fajr-latest.apk"
+            mv -f "$APP_DIR/.deploy-tmp/apk/release.json" "${DL_DIR}/release.json.tmp"
+            mv -f "${DL_DIR}/release.json.tmp" "${DL_DIR}/release.json"
+            chmod 644 "${DL_DIR}/${VERSIONED_APK}" "${DL_DIR}/fajr-latest.apk" "${DL_DIR}/release.json"
+
+            # Retain only the 2 most recent versioned APKs (+ fajr-latest.apk)
+            (cd "$DL_DIR" && ls -1t fajr-v*.apk 2>/dev/null | tail -n +3 | xargs -r rm -f)
+            rm -rf "$APP_DIR/.deploy-tmp/apk"
+          fi
+
+          echo "[deploy] Completed cleanly for ${DEPLOY_SHA} (backend=${DEPLOY_BACKEND}, admin=${DEPLOY_ADMIN}, mobile=${DEPLOY_MOBILE})."
           REMOTE_EOF
 
-      - name: Post-deploy live HTTPS smoke check (API, Admin, Download & Release APK)
+      - name: Post-deploy live HTTPS smoke check
         env:
           HEALTH_URL: ${{ secrets.HOSTINGER_HEALTH_URL }}
+          DEPLOY_MOBILE: ${{ needs.detect-changes.outputs.mobile }}
         run: |
           set -euo pipefail
           BASE_URL="${HEALTH_URL%/api/v1/health}"
@@ -383,32 +526,30 @@ jobs:
           ROOT_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/")
           PRIVACY_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/privacy/")
           DOWNLOAD_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/download/")
-          MANIFEST=$(curl -fsS --max-time 15 "${BASE_URL}/downloads/release.json")
-          echo "Release manifest: ${MANIFEST}"
-          echo "$MANIFEST" | grep -q "\"commit_short\": \"${SHORT_SHA}\""
-
-          APK_HEADERS=$(curl -fsSI --max-time 20 "${BASE_URL}/downloads/fajr-latest.apk")
-          echo "$APK_HEADERS"
-          echo "$APK_HEADERS" | grep -qi "application/vnd.android.package-archive"
-          APK_LEN=$(echo "$APK_HEADERS" | awk -F': ' 'tolower($1)=="content-length"{gsub(/\r/,"",$2); print $2}' | tail -n 1)
-          echo "Live Release APK Content-Length: ${APK_LEN} bytes"
-          test "${APK_LEN:-0}" -gt 5000000
-
           test "$ROOT_CODE" -eq 200
           test "$PRIVACY_CODE" -eq 200
           test "$DOWNLOAD_CODE" -eq 200
 
+          MANIFEST=$(curl -fsS --max-time 15 "${BASE_URL}/downloads/release.json")
           VERSION_NAME=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["version_name"])')
           SIZE_MB=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["size_mb"])')
 
+          if [ "$DEPLOY_MOBILE" = "true" ]; then
+            echo "$MANIFEST" | grep -q "\"commit_short\": \"${SHORT_SHA}\""
+            APK_HEADERS=$(curl -fsSI --max-time 20 "${BASE_URL}/downloads/fajr-latest.apk")
+            echo "$APK_HEADERS"
+            echo "$APK_HEADERS" | grep -qi "application/vnd.android.package-archive"
+            APK_LEN=$(echo "$APK_HEADERS" | awk -F': ' 'tolower($1)=="content-length"{gsub(/\r/,"",$2); print $2}' | tail -n 1)
+            test "${APK_LEN:-0}" -gt 5000000
+          fi
+
           {
-            echo "## Production Deployment & Release APK Succeeded"
+            echo "## Production Deployment Succeeded"
             echo "- **Commit:** \`${GITHUB_SHA}\`"
-            echo "- **API Health:** \`200 OK\` (\`ML-DSA-65 + SHA3-256\` verified)"
-            echo "- **Admin UI (\`/\`):** \`HTTP ${ROOT_CODE}\`"
-            echo "- **Download Page (\`/download/\`):** \`HTTP ${DOWNLOAD_CODE}\`"
-            echo "- **Privacy Policy (\`/privacy/\`):** \`HTTP ${PRIVACY_CODE}\`"
-            echo "- **Signed Release APK:** \`v${VERSION_NAME}\` (${SIZE_MB}) — [Direct APK](${BASE_URL}/downloads/fajr-latest.apk)"
+            echo "- **Scope:** backend=\`${{ needs.detect-changes.outputs.backend }}\`, admin=\`${{ needs.detect-changes.outputs.admin }}\`, mobile=\`${{ needs.detect-changes.outputs.mobile }}\`"
+            echo "- **API Health:** \`200 OK\` (\`ML-DSA-65 + SHA3-256\`)"
+            echo "- **Routes:** \`/\` (${ROOT_CODE}) · \`/download/\` (${DOWNLOAD_CODE}) · \`/privacy/\` (${PRIVACY_CODE})"
+            echo "- **Live Signed Release APK:** \`v${VERSION_NAME}\` (${SIZE_MB}) — [Direct APK](${BASE_URL}/downloads/fajr-latest.apk)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Shred ephemeral SSH key

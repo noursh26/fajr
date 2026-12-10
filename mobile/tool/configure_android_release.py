@@ -97,11 +97,26 @@ subprojects {{
 
 def patch_gradle_properties(path: Path) -> None:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    line = "kotlin.jvm.target.validation.mode=warning"
-    if line not in text:
-        text = text.rstrip() + "\n" + line + "\n"
-        path.write_text(text, encoding="utf-8")
-        print(f"[configure-release] Updated {path}")
+    desired = {
+        "org.gradle.jvmargs": "-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError",
+        "org.gradle.parallel": "true",
+        "org.gradle.caching": "true",
+        "kotlin.incremental": "true",
+        "kotlin.jvm.target.validation.mode": "warning",
+    }
+    lines = text.splitlines()
+    for key, val in desired.items():
+        prefix = f"{key}="
+        replaced = False
+        for i, line in enumerate(lines):
+            if line.strip().startswith(prefix):
+                lines[i] = f"{key}={val}"
+                replaced = True
+                break
+        if not replaced:
+            lines.append(f"{key}={val}")
+    path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+    print(f"[configure-release] Tuned Gradle performance & caching in {path}")
 
 
 def main() -> int:
