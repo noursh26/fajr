@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>رجال الفجر</string>
+	<key>CFBundleName</key>
+	<string>fajr_mobile</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleVersion</key>
+	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(FLUTTER_BUILD_NAME)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>يُستخدم البلوتوث منخفض الطاقة (BLE) للتحقق الفوري الأوفلاين من وجودك مع المصلين داخل المسجد وقت الفجر دون الحاجة للإنترنت.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>يُستخدم لبث رمز مؤقت مجهول الهوية داخل المسجد لمدة ثوانٍ فقط لتأكيد الحضور المتبادل أوفلاين.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>يُستخدم الموقع الجغرافي فقط عند ضغط زر تسجيل الحضور للتحقق من وجودك عند باب المسجد وحساب وقت أذان الفجر بدقة.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>تُستخدم الكاميرا للتحقق السريع من الوجه الحي محلياً دون حفظ أي صورة خام، أو لمسح رمز QR الاحتياطي داخل المسجد.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

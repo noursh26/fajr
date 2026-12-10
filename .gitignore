@@ -1,0 +1,48 @@
+# Environments & secrets (NEVER commit!)
+**/.env
+**/.env.local
+**/.env.*.local
+**/.env.production
+!**/.env.example
+
+# Cryptographic keys, keystores, and cloud credentials
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/*.keystore
+**/google-services.json
+**/GoogleService-Info.plist
+**/*firebase*adminsdk*.json
+**/service-account*.json
+
+# Databases
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+
+# PHP / Laravel
+backend/vendor/
+backend/storage/logs/*.log
+backend/bootstrap/cache/*.php
+backend/public/hot
+
+# Node / Next.js
+admin/node_modules/
+admin/.next/
+admin/out/
+admin/tsconfig.tsbuildinfo
+
+# Flutter / Mobile
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins*
+mobile/.packages
+mobile/android/.gradle/
+mobile/ios/Pods/
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

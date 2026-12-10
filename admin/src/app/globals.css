@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #f6f4ef;
+  --surface: #ffffff;
+  --surface-muted: #f0ece4;
+  --border: #e3ddd2;
+  --ink: #122130;
+  --ink-muted: #5a6877;
+  --fajr-night: #0c1b2a;
+  --fajr-night-elevated: #14293f;
+  --gold: #c68627;
+  --gold-soft: #f6ebd4;
+  --emerald: #147a5c;
+  --emerald-soft: #e3f4ee;
+  --crimson: #c23b3b;
+  --crimson-soft: #fceaea;
+}
+
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --font-sans: var(--font-arabic), system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
+}
+
+body {
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-arabic), system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

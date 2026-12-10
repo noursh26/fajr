@@ -1,0 +1,71 @@
+name: Fajr CI & Pilot APK Build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend-tests:
+    name: Laravel 13 API & Post-Quantum Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mbstring, pdo_sqlite, sodium, openssl, bcmath, intl
+      - name: Install Composer dependencies
+        working-directory: backend
+        run: composer install --no-interaction --prefer-dist
+      - name: Prepare environment & run PHPUnit
+        working-directory: backend
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          touch database/database.sqlite
+          php artisan test
+
+  admin-build:
+    name: Next.js 16 Arabic RTL Admin Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: admin/package-lock.json
+      - name: Install & build Next.js
+        working-directory: admin
+        run: |
+          npm ci
+          npm run build
+
+  mobile-android-apk:
+    name: Flutter Pilot Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android wrapper, analyze & build Pilot APK
+        working-directory: mobile
+        run: |
+          flutter create . --platforms=android --org app.fajr --no-overwrite
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build apk --debug --dart-define=FAJR_API_URL=https://api.fajr.app/api/v1
+      - name: Upload Pilot APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fajr-pilot-android-apk
+          path: mobile/build/app/outputs/flutter-apk/app-debug.apk

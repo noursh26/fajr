@@ -1,0 +1,345 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\CheckinWitness;
+use App\Models\User;
+use App\Models\UserBiometric;
+use App\Models\UserDevice;
+use Illuminate\Support\Facades\Crypt;
+use ParagonIE\PQCrypto\MLDSA44\Signature as MlDsa44Signature;
+use ParagonIE\PQCrypto\MLDSA44\VerificationKey as MlDsa44VerificationKey;
+
+class CryptoEnvelopeService
+{
+    public const BLE_MAGIC_HEX = 'fa1a';
+    public const BLE_SLOT_SECONDS = 15;
+    public const FACE_UNIQUE_THRESHOLD = 0.72;
+    public const FACE_MATCH_THRESHOLD = 0.58;
+
+    /**
+     * Generate the 16-byte (128-bit) cross-platform Rotating BLE Service UUID.
+     * Layout: [2B magic 0xFA1A][2B mosque_id][3B user_id][3B time_slot][6B HMAC-SHA256].
+     * Works identically on Android, iOS foreground, and Huawei without GATT pairing.
+     */
+    public function generateBleUuid(string $seedHex, int $mosqueId, int $userId, int $timeSlot): string
+    {
+        $seedBin = hex2bin($seedHex) ?: hash('sha256', $seedHex, true);
+        $headerBin = pack(
+            'nnCCC',
+            0xFA1A,
+            $mosqueId & 0xFFFF,
+            ($userId >> 16) & 0xFF,
+            ($userId >> 8) & 0xFF,
+            $userId & 0xFF
+        );
+        $slotBin = pack(
+            'CCC',
+            ($timeSlot >> 16) & 0xFF,
+            ($timeSlot >> 8) & 0xFF,
+            $timeSlot & 0xFF
+        );
+
+        $mac = substr(hash_hmac('sha256', $headerBin.$slotBin, $seedBin, true), 0, 6);
+        $raw16 = $headerBin.$slotBin.$mac;
+        $hex = bin2hex($raw16);
+
+        return sprintf(
+            '%s-%s-%s-%s-%s',
+            substr($hex, 0, 8),
+            substr($hex, 8, 4),
+            substr($hex, 12, 4),
+            substr($hex, 16, 4),
+            substr($hex, 20, 12)
+        );
+    }
+
+    /**
+     * Parse and cryptographically verify a 16-byte Rotating BLE Service UUID against active device seeds.
+     *
+     * @return array{valid: bool, mosque_id?: int, user_id?: int, time_slot?: int}
+     */
+    public function verifyBleUuid(string $uuid, int $expectedMosqueId, ?int $expectedTimeSlot = null): array
+    {
+        $hex = strtolower(str_replace('-', '', trim($uuid)));
+        if (strlen($hex) !== 32 || ! ctype_xdigit($hex)) {
+            return ['valid' => false];
+        }
+
+        if (substr($hex, 0, 4) !== self::BLE_MAGIC_HEX) {
+            return ['valid' => false];
+        }
+
+        $mosqueId = hexdec(substr($hex, 4, 4));
+        $userId = hexdec(substr($hex, 8, 6));
+        $slotLow24 = hexdec(substr($hex, 14, 6));
+        $providedMacHex = substr($hex, 20, 12);
+
+        if ($mosqueId !== ($expectedMosqueId & 0xFFFF)) {
+            return ['valid' => false];
+        }
+
+        if ($expectedTimeSlot !== null) {
+            $expectedLow24 = $expectedTimeSlot & 0xFFFFFF;
+            $delta = abs($slotLow24 - $expectedLow24);
+            // Allow +/- 2 slots (30 seconds grace for clock skew / BLE scan buffer)
+            if ($delta > 2 && $delta < (0x1000000 - 2)) {
+                return ['valid' => false];
+            }
+        }
+
+        $devices = UserDevice::query()
+            ->where('user_id', $userId)
+            ->where('is_active', true)
+            ->get();
+
+        foreach ($devices as $device) {
+            $seedHex = $this->decryptSeed($device->ble_ephemeral_seed_encrypted);
+            $expectedUuid = $this->generateBleUuid($seedHex, $mosqueId, $userId, $slotLow24);
+            $expectedMacHex = substr(str_replace('-', '', $expectedUuid), 20, 12);
+
+            if (hash_equals($expectedMacHex, $providedMacHex)) {
+                return [
+                    'valid' => true,
+                    'mosque_id' => $expectedMosqueId,
+                    'user_id' => $userId,
+                    'time_slot' => $slotLow24,
+                ];
+            }
+        }
+
+        return ['valid' => false];
+    }
+
+    /**
+     * Crypto-Agile signature verification: supports `ed25519` and hybrid `ed25519+ml-dsa-44` (NIST FIPS 204).
+     */
+    public function verifyDeviceSignature(
+        UserDevice $device,
+        string $payload,
+        string $ed25519SigB64,
+        ?string $mlDsa44SigB64 = null,
+    ): bool {
+        $edSig = base64_decode($ed25519SigB64, true);
+        $edPub = base64_decode($device->public_key_ed25519, true);
+
+        if ($edSig === false || $edPub === false || strlen($edSig) !== SODIUM_CRYPTO_SIGN_BYTES || strlen($edPub) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            return false;
+        }
+
+        if (! sodium_crypto_sign_verify_detached($edSig, $payload, $edPub)) {
+            return false;
+        }
+
+        if ($device->sig_alg === 'ed25519+ml-dsa-44') {
+            if (! $mlDsa44SigB64 || ! $device->public_key_mldsa44) {
+                return false;
+            }
+            $pqSigBytes = base64_decode($mlDsa44SigB64, true);
+            $pqPubBytes = base64_decode($device->public_key_mldsa44, true);
+            if ($pqSigBytes === false || $pqPubBytes === false) {
+                return false;
+            }
+
+            try {
+                $vk = MlDsa44VerificationKey::fromBytes($pqPubBytes);
+                $sig = MlDsa44Signature::fromBytes($pqSigBytes);
+
+                return $vk->verify($sig, $payload, 'fajr-outbox-v1');
+            } catch (\Throwable) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public function generateDeviceBleSeed(): string
+    {
+        return bin2hex(random_bytes(32));
+    }
+
+    public function encryptSeed(string $seedHex): string
+    {
+        return Crypt::encryptString($seedHex);
+    }
+
+    public function decryptSeed(string $encrypted): string
+    {
+        return Crypt::decryptString($encrypted);
+    }
+
+    /**
+     * Encrypt a normalized numerical face embedding vector using AES-256-GCM (quantum-resistant symmetric).
+     *
+     * @param  list<float>  $vector
+     */
+    public function encryptVector(array $vector): string
+    {
+        $key = hash('sha3-256', (string) config('app.key').'|fajr-biometrics-aes256gcm', true);
+        $iv = random_bytes(12);
+        $plaintext = json_encode($vector, JSON_THROW_ON_ERROR);
+        $tag = '';
+
+        $ciphertext = openssl_encrypt($plaintext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+
+        return base64_encode($iv.$tag.$ciphertext);
+    }
+
+    /**
+     * Decrypt an AES-256-GCM encrypted face embedding vector.
+     *
+     * @return list<float>
+     */
+    public function decryptVector(string $blob): array
+    {
+        $raw = base64_decode($blob, true);
+        if ($raw === false || strlen($raw) < 28) {
+            return [];
+        }
+
+        $key = hash('sha3-256', (string) config('app.key').'|fajr-biometrics-aes256gcm', true);
+        $iv = substr($raw, 0, 12);
+        $tag = substr($raw, 12, 16);
+        $ciphertext = substr($raw, 28);
+
+        $plaintext = openssl_decrypt($ciphertext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+        if ($plaintext === false) {
+            return [];
+        }
+
+        $decoded = json_decode($plaintext, true);
+
+        return is_array($decoded) ? array_map('floatval', $decoded) : [];
+    }
+
+    /**
+     * L2-normalized cosine similarity in [-1.0, 1.0].
+     *
+     * @param  list<float>  $a
+     * @param  list<float>  $b
+     */
+    public function cosineSimilarity(array $a, array $b): float
+    {
+        $n = min(count($a), count($b));
+        if ($n === 0) {
+            return 0.0;
+        }
+
+        $dot = 0.0;
+        $normA = 0.0;
+        $normB = 0.0;
+
+        for ($i = 0; $i < $n; $i++) {
+            $va = (float) $a[$i];
+            $vb = (float) $b[$i];
+            $dot += $va * $vb;
+            $normA += $va * $va;
+            $normB += $vb * $vb;
+        }
+
+        if ($normA <= 0.0 || $normB <= 0.0) {
+            return 0.0;
+        }
+
+        return round($dot / (sqrt($normA) * sqrt($normB)), 4);
+    }
+
+    /**
+     * Anti-Face-Swap Guard #1 (1:N Mosque Uniqueness):
+     * Reject enrolling a face that already belongs to another student in the same mosque.
+     *
+     * @param  list<float>  $newVector
+     * @return array{unique: bool, conflict_user_id: int|null, similarity: float}
+     */
+    public function checkMosqueFaceUniqueness(int $mosqueId, int $userId, array $newVector): array
+    {
+        $others = UserBiometric::query()
+            ->whereHas('user', fn ($q) => $q->where('mosque_id', $mosqueId)->where('id', '!=', $userId))
+            ->get();
+
+        foreach ($others as $other) {
+            $vec = $this->decryptVector($other->encrypted_centroid_aes256gcm);
+            $sim = $this->cosineSimilarity($newVector, $vec);
+            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+                return [
+                    'unique' => false,
+                    'conflict_user_id' => $other->user_id,
+                    'similarity' => $sim,
+                ];
+            }
+        }
+
+        return ['unique' => true, 'conflict_user_id' => null, 'similarity' => 0.0];
+    }
+
+    /**
+     * Anti-Face-Swap Guard #2 (Same-Day Cross-Student Reuse Detection):
+     * Detect if the exact same live face was used to check in two different students on the same Fajr.
+     *
+     * @param  list<float>  $probeVector
+     * @return array{reused: bool, conflict_student_id: int|null, similarity: float}
+     */
+    public function checkSameDayFaceReuse(int $mosqueId, string $fajrDate, int $targetStudentId, array $probeVector): array
+    {
+        $existingWitnesses = CheckinWitness::query()
+            ->whereNotNull('face_probe_encrypted')
+            ->whereHas('checkin', function ($q) use ($mosqueId, $fajrDate, $targetStudentId) {
+                $q->where('checked_in_mosque_id', $mosqueId)
+                    ->whereDate('fajr_date', $fajrDate)
+                    ->where('student_id', '!=', $targetStudentId);
+            })
+            ->with('checkin:id,student_id')
+            ->get();
+
+        foreach ($existingWitnesses as $w) {
+            $existingVec = $this->decryptVector($w->face_probe_encrypted);
+            $sim = $this->cosineSimilarity($probeVector, $existingVec);
+            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+                return [
+                    'reused' => true,
+                    'conflict_student_id' => $w->checkin?->student_id,
+                    'similarity' => $sim,
+                ];
+            }
+        }
+
+        return ['reused' => false, 'conflict_student_id' => null, 'similarity' => 0.0];
+    }
+
+    /**
+     * Verify a live probe face vector against both:
+     * 1. Not belonging to the recorder themselves (Anti-Self-Substitution)
+     * 2. Matching the target student's enrolled centroid (1:1 Match)
+     *
+     * @param  list<float>  $probeVector
+     * @return array{matched: bool, self_substitution: bool, similarity: float}
+     */
+    public function verifyPeerFaceProbe(User $recorder, User $targetStudent, array $probeVector): array
+    {
+        if ($recorder->biometric) {
+            $recorderVec = $this->decryptVector($recorder->biometric->encrypted_centroid_aes256gcm);
+            $selfSim = $this->cosineSimilarity($probeVector, $recorderVec);
+            if ($selfSim >= self::FACE_UNIQUE_THRESHOLD) {
+                return [
+                    'matched' => false,
+                    'self_substitution' => true,
+                    'similarity' => $selfSim,
+                ];
+            }
+        }
+
+        if (! $targetStudent->biometric) {
+            return ['matched' => false, 'self_substitution' => false, 'similarity' => 0.0];
+        }
+
+        $targetVec = $this->decryptVector($targetStudent->biometric->encrypted_centroid_aes256gcm);
+        $sim = $this->cosineSimilarity($probeVector, $targetVec);
+
+        return [
+            'matched' => $sim >= self::FACE_MATCH_THRESHOLD,
+            'self_substitution' => false,
+            'similarity' => $sim,
+        ];
+    }
+}
