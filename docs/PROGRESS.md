@@ -14,7 +14,7 @@
 | **الباك-إند (`backend/` — Laravel 13 + Sanctum + PQC)** | مكتمل ومختبر | **100%** | **12/12 اختبارات PHPUnit ناجحة (55 تحققاً)** شاملة `Ed25519+ML-DSA-44` و`ML-DSA-65` + اختبار تزامن حي (`0%` أخطاء) |
 | **لوحة التحكم الإدارية (`admin/` — Next.js 16 RTL)** | مكتملة ومختبرة حياً | **100%** | بناء `npm run build` ناجح (`0` أخطاء) + **جولتا اختبار متصفح حي كامل عبر 7 شاشات + `/privacy` + جوال `390px` (`0` أخطاء كونسول/شبكة)** |
 | **تطبيق الموبايل الأوفلاين (`mobile/` — Flutter + Android/iOS Native)** | مكتمل برمجياً | **100%** | كل الشاشات، `YUV420/BGRA`، `FLAG_SECURE`، `elapsedRealtime/BOOT_COUNT`، `AndroidManifest.xml`، `Info.plist`، واختبارات الوحدة جاهزة |
-| **الإنتاج والـ CI/CD واختبار الضغط (`infra/` + `.github/workflows/ci.yml`)** | مكتمل | **100%** | `GitHub Actions` (API + Next.js + **بناء Pilot APK تلقائي**) + `Nginx X25519MLKEM768` + `Docker` + `k6` |
+| **الإنتاج والـ CI/CD واختبار الضغط (`infra/` + `.github/workflows/`)** | مكتمل ومُفعّل حياً | **100%** | `GitHub Actions` (اختبار API + بناء Next.js الساكن + **نشر تلقائي ذري على Hostinger مع فحص صحة HTTPS** + **بناء Pilot APK تلقائي**) + `Nginx X25519MLKEM768` + `Docker` + `k6` |
 
 ---
 

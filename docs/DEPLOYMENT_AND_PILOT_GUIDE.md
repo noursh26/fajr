@@ -60,6 +60,25 @@
 
 ---
 
+## 01.5 النشر التلقائي الآمن على الاستضافة المشتركة (`Hostinger Shared Hosting` + `GitHub Actions CI/CD`)
+
+للمشاريع التي تُستضاف على `Hostinger Shared Hosting (LiteSpeed + PHP 8.4 + MariaDB)` دون الحاجة لـ VPS منفصل:
+
+1. **معمارية الدومين الموحّد (`infra/hostinger/`):**
+   - يُبنى `admin/` كتصدير ساكن (`NEXT_STATIC_EXPORT=true NEXT_PUBLIC_API_BASE_URL=/api/v1 npm run build`) ويُوضع داخل `public_html`.
+   - يقوم [public_html.htaccess](../infra/hostinger/public_html.htaccess) بتمرير `/api/*` و`/up` إلى [laravel-api.php](../infra/hostinger/laravel-api.php) مع تعطيل تخزين LiteSpeed/CDN لردود الـ API وتمرير ترويسات `Authorization` لـ Sanctum.
+2. **الأسرار المطلوبة في `GitHub Repository Secrets` لتفعيل [.github/workflows/deploy-hostinger.yml](../.github/workflows/deploy-hostinger.yml):**
+   - `HOSTINGER_SSH_HOST`, `HOSTINGER_SSH_PORT`, `HOSTINGER_SSH_USER`
+   - `HOSTINGER_SSH_KEY` (مفتاح `Ed25519` مخصّص للنشر فقط)
+   - `HOSTINGER_SSH_KNOWN_HOSTS` (بصمة السيرفر المثبتة لمنع هجمات MITM)
+   - `HOSTINGER_APP_DIR`, `HOSTINGER_PUBLIC_HTML_DIR`, `HOSTINGER_HEALTH_URL`
+   - متغيّرات المستودع (`Repository Variables`): `PRODUCTION_URL` و`FAJR_API_URL`.
+3. **آلية النشر عند أي دفع إلى `main`:**
+   - تشغيل اختبارات `Laravel 13 PHPUnit` وبناء `Next.js 16` الساكن مع حارس يمنع تسرب `localhost` إلى الحزمة.
+   - النشر الذري باستخدام `flock` وقفل المزامنة على نفس الـ `commit SHA` المختبر + `migrate --force` + `config:cache` + التحقق التشفيري من سلسلة `ML-DSA-65 + SHA3-256` + فحص صحة HTTPS الحي (`200 OK`) ثم مسح مفتاح SSH المؤقت فوراً.
+
+---
+
 ## 02 إنتاج ملف `Android APK` للتجربة الميدانية (أسبوعان)
 
 ### الخيار الأسرع (بدون تثبيت Flutter على جهازك!)
