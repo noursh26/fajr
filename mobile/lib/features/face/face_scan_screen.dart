@@ -66,6 +66,7 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
   CameraDescription? _camera;
   late LivenessChallenge _challenge;
   Timer? _clock;
+  bool _starting = false;
   bool _busy = false;
   bool _finishing = false;
   int _lastFrameMs = 0;
@@ -96,12 +97,15 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
   double? get _consistency => _analyzer.spec.learned ? _analyzer.spec.consistency : null;
 
   Future<void> _start() async {
+    if (_starting || _controller != null) return;
+    _starting = true;
     try {
       await _analyzer.loadModels();
       _challenge.consistencyThreshold = _consistency;
       final cameras = await availableCameras();
       if (cameras.isEmpty) throw CameraException('NoCamera', 'no camera');
       _camera = cameras.firstWhere((c) => c.lensDirection == CameraLensDirection.front, orElse: () => cameras.first);
+      if (!mounted) return;
       final controller = CameraController(
         _camera!,
         ResolutionPreset.medium,
@@ -115,18 +119,41 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
       }
       _controller = controller;
       await controller.startImageStream(_onFrame);
+      if (!mounted) {
+        await _releaseController();
+        return;
+      }
+      _clock?.cancel();
       _clock = Timer.periodic(const Duration(milliseconds: 100), (_) {
         if (!mounted) return;
         setState(() => _challenge.tick(const Duration(milliseconds: 100)));
       });
       setState(() {});
     } on CameraException catch (e) {
+      if (!mounted) return;
       setState(() => _fatal = e.code.contains('Denied') || e.code.contains('denied')
           ? 'يحتاج التطبيق إذن الكاميرا الأمامية. فعّله من إعدادات الهاتف ثم عد إلى هنا.'
           : 'تعذّر تشغيل الكاميرا على هذا الجهاز.');
     } catch (_) {
+      if (!mounted) return;
       setState(() => _fatal = 'تعذّر تشغيل الكاميرا على هذا الجهاز.');
+    } finally {
+      _starting = false;
     }
+  }
+
+  Future<void> _releaseController() async {
+    final c = _controller;
+    _controller = null;
+    if (c == null) return;
+    try {
+      if (c.value.isStreamingImages) {
+        await c.stopImageStream();
+      }
+    } catch (_) {}
+    try {
+      await c.dispose();
+    } catch (_) {}
   }
 
   Future<void> _onFrame(CameraImage image) async {
@@ -188,9 +215,8 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive) {
       _clock?.cancel();
-      _controller?.dispose();
-      _controller = null;
-    } else if (state == AppLifecycleState.resumed && _controller == null && _fatal == null) {
+      unawaited(_releaseController());
+    } else if (state == AppLifecycleState.resumed && _controller == null && !_starting && _fatal == null) {
       _challenge = _newChallenge();
       _start();
     }
@@ -200,7 +226,7 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _clock?.cancel();
-    _controller?.dispose();
+    unawaited(_releaseController());
     _analyzer.dispose();
     super.dispose();
   }

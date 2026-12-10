@@ -250,6 +250,7 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
           flutter build apk --release \
+            --target-platform android-arm64,android-arm \
             --build-name="${VERSION_NAME}" \
             --build-number="${BUILD_NUM}" \
             --dart-define="FAJR_API_URL=${API_URL}"
@@ -257,12 +258,16 @@ jobs:
           APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
           test -f "$APK_SRC"
 
-          # Verify APK is genuinely signed with our Release certificate (NOT debug!)
+          # Verify APK is genuinely signed (v2 + v3) with our Release certificate and 16KB page-aligned!
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n 1)
+          ZIPALIGN=$(find "$SDK_ROOT/build-tools" -name zipalign | sort -V | tail -n 1)
           VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")
           echo "$VERIFY_OUT"
           echo "$VERIFY_OUT" | grep -q "CN=Fajr Men" || { echo "ERROR: APK is NOT signed with Fajr Men Release keystore!" >&2; exit 1; }
+          echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" || { echo "ERROR: APK missing v2 signature!" >&2; exit 1; }
+          echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" || { echo "ERROR: APK missing v3 signature!" >&2; exit 1; }
+          "$ZIPALIGN" -c -P 16 4 "$APK_SRC" || { echo "ERROR: APK failed 16KB page alignment check!" >&2; exit 1; }
 
           # Stage release bundle + release.json manifest
           mkdir -p ../apk-dist
@@ -362,16 +367,32 @@ jobs:
           DEPLOY_MOBILE: ${{ needs.detect-changes.outputs.mobile }}
         run: |
           set -euo pipefail
-          SSH_OPTS=(-i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes)
-          ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
+          SSH_OPTS=(-i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+
+          retry_cmd() {
+            local attempt=1
+            local max_attempts=3
+            until "$@"; do
+              local rc=$?
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "ERROR: command failed after ${max_attempts} attempts (rc=${rc})" >&2
+                return "$rc"
+              fi
+              echo "WARN: transient SSH/SCP error (rc=${rc}); retrying (${attempt}/${max_attempts}) in $((attempt * 10))s..." >&2
+              sleep $((attempt * 10))
+              attempt=$((attempt + 1))
+            done
+          }
+
+          retry_cmd ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
 
           if [ "$DEPLOY_ADMIN" = "true" ]; then
-            scp "${SSH_OPTS[@]}" -P "$SSH_PORT" admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
+            retry_cmd scp "${SSH_OPTS[@]}" -P "$SSH_PORT" admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
           fi
 
           if [ "$DEPLOY_MOBILE" = "true" ]; then
             VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
-            scp "${SSH_OPTS[@]}" -P "$SSH_PORT" "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
+            retry_cmd scp "${SSH_OPTS[@]}" -P "$SSH_PORT" "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
               "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/apk/"
           fi
 
@@ -394,9 +415,9 @@ jobs:
             VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
           fi
 
-          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
-            "${SSH_USER}@${SSH_HOST}" \
-            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' ADMIN_GATE_KEY='${ADMIN_GATE_KEY}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" <<'REMOTE_EOF'
+          REMOTE_SCRIPT=$(mktemp)
+          trap 'rm -f "$REMOTE_SCRIPT"' EXIT
+          cat > "$REMOTE_SCRIPT" <<'REMOTE_EOF'
           set -euo pipefail
 
           exec 9>"/tmp/fajr-deploy.lock"
@@ -502,6 +523,23 @@ jobs:
           echo "[deploy] Completed cleanly for ${DEPLOY_SHA} (backend=${DEPLOY_BACKEND}, admin=${DEPLOY_ADMIN}, mobile=${DEPLOY_MOBILE})."
           REMOTE_EOF
 
+          SSH_OPTS=(-i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+          for attempt in 1 2 3; do
+            rc=0
+            ssh "${SSH_OPTS[@]}" \
+              "${SSH_USER}@${SSH_HOST}" \
+              "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' ADMIN_GATE_KEY='${ADMIN_GATE_KEY}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" < "$REMOTE_SCRIPT" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            fi
+            if [ "$rc" -ne 255 ] || [ "$attempt" -eq 3 ]; then
+              echo "ERROR: remote deploy failed (rc=${rc}, attempt=${attempt})" >&2
+              exit "$rc"
+            fi
+            echo "WARN: transient SSH disconnect/timeout (rc=255); retrying (${attempt}/3) in $((attempt * 10))s..." >&2
+            sleep $((attempt * 10))
+          done
+
       - name: Post-deploy live HTTPS smoke check
         env:
           HEALTH_URL: ${{ secrets.HOSTINGER_HEALTH_URL }}
@@ -541,6 +579,7 @@ jobs:
 
           MANIFEST=$(curl -fsS --max-time 15 "${BASE_URL}/downloads/release.json")
           VERSION_NAME=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["version_name"])')
+          VERSIONED_URL=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["versioned_url"])')
           SIZE_MB=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["size_mb"])')
 
           if [ "$DEPLOY_MOBILE" = "true" ]; then
@@ -550,6 +589,8 @@ jobs:
             echo "$APK_HEADERS" | grep -qi "application/vnd.android.package-archive"
             APK_LEN=$(echo "$APK_HEADERS" | awk -F': ' 'tolower($1)=="content-length"{gsub(/\r/,"",$2); print $2}' | tail -n 1)
             test "${APK_LEN:-0}" -gt 5000000
+            VERSIONED_CODE=$(curl -sS -I -o /dev/null -w '%{http_code}' --max-time 20 "${BASE_URL}${VERSIONED_URL}")
+            test "$VERSIONED_CODE" -eq 200
           fi
 
           {

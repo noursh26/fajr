@@ -115,14 +115,15 @@ export default function TrustOverrideModal({
           {/* Gradual Trust Boost Slider */}
           <div className="space-y-2.5 rounded-[18px] bg-[var(--sand-panel)] p-4">
             <div className="flex items-center justify-between text-sm">
-              <span className="font-bold text-[var(--night)]">
+              <label htmlFor="trust-score-range" className="font-bold text-[var(--night)]">
                 درجة الموثوقية اليدوية
-              </span>
+              </label>
               <span className="fajr-pill fajr-pill-present tabular-nums font-mono">
                 {isAbsolute ? 100 : trustScore}%
               </span>
             </div>
             <input
+              id="trust-score-range"
               type="range"
               min={0}
               max={100}
@@ -154,10 +155,11 @@ export default function TrustOverrideModal({
           )}
 
           <div className="space-y-1.5">
-            <label className="block text-sm font-bold text-[var(--night)]">
+            <label htmlFor="trust-override-reason" className="block text-sm font-bold text-[var(--night)]">
               سبب التعديل (إلزامي — يُوقَّع كمّياً بـ ML-DSA-65)
             </label>
             <textarea
+              id="trust-override-reason"
               rows={3}
               required
               value={reason}

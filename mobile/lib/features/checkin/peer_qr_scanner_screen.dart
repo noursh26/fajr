@@ -37,6 +37,7 @@ class _PeerQrScannerScreenState extends State<PeerQrScannerScreen> {
   int _tab = 0;
   Timer? _rotateTimer;
   String? _myQrUuid;
+  bool _loaded = false;
   int _secondsLeft = BleTokenService.bleSlotSeconds;
   bool _captured = false;
 
@@ -70,6 +71,7 @@ class _PeerQrScannerScreenState extends State<PeerQrScannerScreen> {
     if (mounted) {
       setState(() {
         _myQrUuid = uuid;
+        _loaded = true;
         _secondsLeft = left;
       });
     }
@@ -170,14 +172,38 @@ class _PeerQrScannerScreenState extends State<PeerQrScannerScreen> {
         decoration: ShapeDecoration(color: Colors.white, shape: continuous(Radii.card)),
         child: _myQrUuid != null
             ? QrImageView(data: _myQrUuid!, size: 220, backgroundColor: Colors.white)
-            : const SizedBox(width: 220, height: 220, child: Center(child: CircularProgressIndicator.adaptive())),
+            : SizedBox(
+                width: 220,
+                height: 220,
+                child: Center(
+                  child: _loaded
+                      ? Padding(
+                          padding: const EdgeInsets.all(Gap.md),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.cloud_off_rounded, size: 36, color: p.secondaryLabel),
+                              const SizedBox(height: Gap.sm),
+                              Text(
+                                'يلزم اتصال واحد بالإنترنت بعد تسجيل الدخول لتفعيل رمز QR.',
+                                style: t.bodySmall?.copyWith(color: const Color(0xFF15242F)),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                          ),
+                        )
+                      : const CircularProgressIndicator.adaptive(),
+                ),
+              ),
       ),
-      const SizedBox(height: Gap.lg),
-      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        ProgressRing(value: _secondsLeft / BleTokenService.bleSlotSeconds, size: 28, stroke: 4),
-        const SizedBox(width: Gap.xs),
-        Text('يتجدد خلال $_secondsLeft ثانية', style: t.titleSmall),
-      ]),
+      if (_myQrUuid != null) ...[
+        const SizedBox(height: Gap.lg),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          ProgressRing(value: _secondsLeft / BleTokenService.bleSlotSeconds, size: 28, stroke: 4),
+          const SizedBox(width: Gap.xs),
+          Text('يتجدد خلال $_secondsLeft ثانية', style: t.titleSmall),
+        ]),
+      ],
     ]);
   }
 }

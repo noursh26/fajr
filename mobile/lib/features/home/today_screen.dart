@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app/app_scope.dart';
 import '../../app/checkin_engine.dart';
 import '../../core/api/models.dart';
+import '../../core/sync/offline_outbox_service.dart';
 import '../../core/time/offline_clock_service.dart';
 import '../../design/components.dart';
 import '../../design/motion.dart';
@@ -16,9 +17,20 @@ import '../assist/assist_sheet.dart';
 import '../face/face_scan_screen.dart';
 import 'tiers.dart';
 
-enum CheckinStage { idle, scanning, bluetoothOff, qrFallback, face, saving, saved }
+enum CheckinStage {
+  idle,
+  scanning,
+  bluetoothOff,
+  qrFallback,
+  face,
+  saving,
+  savedLocal,
+  pendingApproval,
+  approved,
+  rejected,
+}
 
-/// "Today": the Fajr window, the one-tap check-in, and the streak.
+/// "Today": the Fajr window readiness, the one-tap check-in, and the confirmed streak.
 class TodayScreen extends StatefulWidget {
   /// Clock override for tests/goldens.
   final DateTime Function()? now;
@@ -29,16 +41,30 @@ class TodayScreen extends StatefulWidget {
 }
 
 class _TodayScreenState extends State<TodayScreen> {
+  UserSession? _session;
   CheckinStage _stage = CheckinStage.idle;
-  bool _doneToday = false;
   int _pending = 0;
   PointsSummary? _points;
   List<FajrDayWindow> _schedule = const [];
   Timer? _ticker;
   String? _faceError;
+  String? _rejectionReason;
   bool _celebrate = false;
 
   DateTime get _now => widget.now?.call() ?? DateTime.now();
+
+  ({FajrDayWindow? active, FajrDayWindow? next}) _windowState() {
+    final ms = _now.millisecondsSinceEpoch;
+    FajrDayWindow? current;
+    FajrDayWindow? next;
+    for (final w in _schedule) {
+      if (ms >= w.adhanUtcMs && ms <= w.windowClosesUtcMs) current = w;
+      if (w.adhanUtcMs > ms && (next == null || w.adhanUtcMs < next.adhanUtcMs)) next = w;
+    }
+    return (active: current, next: next);
+  }
+
+  bool get _canCheckIn => _schedule.isEmpty || _windowState().active != null;
 
   @override
   void initState() {
@@ -57,48 +83,135 @@ class _TodayScreenState extends State<TodayScreen> {
 
   Future<void> _load() async {
     final s = context.services;
-    final session = s.session.session!;
-    s.checkin.startAutoSync((count) {
-      _refreshPending();
-      if (mounted && count > 0) showFajrToast(context, 'تمت مزامنة $count تسجيل تلقائياً', icon: Icons.cloud_done_rounded);
-    });
+    final session = s.session.session ?? _session;
+    if (session == null) return;
+    _session = session;
+    s.checkin.startAutoSync(_onSyncReport);
+
     final results = await Future.wait<Object?>([
-      s.checkin.checkedInToday(session.userId),
+      s.checkin.todayCheckinState(session.userId),
       s.checkin.pendingCount(),
       s.backend.cachedSchedule(),
     ]);
     if (!mounted) return;
+    final todayState = results[0] as TodayCheckinState;
+    final pending = results[1] as int;
+    final schedule = results[2] as List<FajrDayWindow>;
     setState(() {
-      _doneToday = results[0] as bool;
-      _pending = results[1] as int;
-      _schedule = results[2] as List<FajrDayWindow>;
-      if (_doneToday) _stage = CheckinStage.saved;
+      _pending = pending;
+      _schedule = schedule;
+      _applyTodayState(todayState);
     });
+    await _refreshPoints();
+  }
+
+  void _applyTodayState(TodayCheckinState state) {
+    switch (state.status) {
+      case TodayCheckinStatus.approved:
+        _stage = CheckinStage.approved;
+        _rejectionReason = null;
+      case TodayCheckinStatus.pendingApproval:
+        _stage = CheckinStage.pendingApproval;
+        _rejectionReason = null;
+      case TodayCheckinStatus.savedLocally:
+        _stage = CheckinStage.savedLocal;
+        _rejectionReason = null;
+      case TodayCheckinStatus.rejected:
+        _stage = CheckinStage.rejected;
+        _rejectionReason = state.rejectionReason;
+      case TodayCheckinStatus.none:
+        if (_stage == CheckinStage.savedLocal ||
+            _stage == CheckinStage.pendingApproval ||
+            _stage == CheckinStage.approved ||
+            _stage == CheckinStage.rejected) {
+          _stage = CheckinStage.idle;
+        }
+    }
+  }
+
+  Future<void> _refreshPoints() async {
+    final s = context.services;
+    if (s.session.session == null) return;
     try {
       final pts = await s.backend.fetchMyPoints();
-      if (mounted) {
-        setState(() {
-          _points = pts;
-          if (pts.attendedToday) _doneToday = true;
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _points = pts;
+        if (pts.attendedToday) {
+          _stage = CheckinStage.approved;
+          _rejectionReason = null;
+        }
+      });
     } catch (_) {
-      // offline: the session's cached streak is shown
+      // offline: keep showing the last confirmed streak
+    }
+  }
+
+  Future<void> _onSyncReport(OutboxSyncReport report) async {
+    await _refreshPending();
+    if (!mounted) return;
+    final self = report.selfOutcome;
+    if (self != null) {
+      if (self.isApproved) {
+        setState(() {
+          _stage = CheckinStage.approved;
+          _celebrate = true;
+          _rejectionReason = null;
+        });
+        showFajrToast(context, 'تم اعتماد حضورك لهذا الفجر!', icon: Icons.verified_rounded);
+        await _refreshPoints();
+      } else if (self.isRejected) {
+        setState(() {
+          _stage = CheckinStage.rejected;
+          _rejectionReason = self.rejectionReason;
+        });
+        showFajrToast(
+          context,
+          OfflineOutboxService.describeRejectionReason(self.rejectionReason),
+          error: true,
+          icon: Icons.error_outline_rounded,
+        );
+      } else {
+        setState(() {
+          _stage = CheckinStage.pendingApproval;
+          _rejectionReason = null;
+        });
+        showFajrToast(context, 'وصل تسجيلك للخادم وبانتظار اعتماد النصاب', icon: Icons.hourglass_top_rounded);
+      }
+      return;
+    }
+
+    final rejectedAssist = report.assistedOutcomes.where((a) => a.isRejected).toList();
+    if (rejectedAssist.isNotEmpty) {
+      showFajrToast(
+        context,
+        OfflineOutboxService.describeRejectionReason(rejectedAssist.first.reason),
+        error: true,
+        icon: Icons.error_outline_rounded,
+      );
+      return;
+    }
+
+    if (report.syncedRecords > 0) {
+      showFajrToast(context, 'تم إرسال ${report.syncedRecords} تسجيل للمراجعة', icon: Icons.cloud_done_rounded);
     }
   }
 
   Future<void> _refreshPending() async {
+    if (!mounted) return;
     final c = await context.services.checkin.pendingCount();
     if (mounted) setState(() => _pending = c);
   }
 
   Future<void> _startCheckin() async {
     final s = context.services;
-    final session = s.session.session!;
+    final session = s.session.session ?? _session;
+    if (session == null || !_canCheckIn) return;
     HapticFeedback.mediumImpact();
     setState(() {
       _stage = CheckinStage.scanning;
       _faceError = null;
+      _rejectionReason = null;
     });
     final outcome = await s.checkin.probe(mosqueId: session.mosqueId, userId: session.userId);
     if (!mounted) return;
@@ -114,16 +227,21 @@ class _TodayScreenState extends State<TodayScreen> {
 
   Future<void> _scanPeerQr() async {
     final s = context.services;
-    final sighting = await s.openPeerQr(context, s.session.session!);
+    final session = s.session.session ?? _session;
+    if (session == null) return;
+    final sighting = await s.openPeerQr(context, session);
     if (sighting == null || !mounted) return;
     s.checkin.addPeerSighting(sighting);
     HapticFeedback.lightImpact();
-    setState(() => _stage = CheckinStage.face);
+    if (_canCheckIn) {
+      setState(() => _stage = CheckinStage.face);
+    }
   }
 
   Future<void> _confirmFace() async {
     final s = context.services;
-    final session = s.session.session!;
+    final session = s.session.session ?? _session;
+    if (session == null || !_canCheckIn) return;
     final capture = await s.scanFace(
       context,
       mode: FaceScanMode.verify,
@@ -134,16 +252,23 @@ class _TodayScreenState extends State<TodayScreen> {
     setState(() => _stage = CheckinStage.saving);
     try {
       await s.checkin.saveSelfCheckin(mosqueId: session.mosqueId, userId: session.userId, liveness: capture.livenessScore);
-      HapticFeedback.heavyImpact();
-      Future.delayed(const Duration(milliseconds: 110), HapticFeedback.mediumImpact);
+      HapticFeedback.mediumImpact();
+      final latestState = await s.checkin.todayCheckinState(session.userId);
       await _refreshPending();
-      if (mounted) {
-        setState(() {
-          _doneToday = true;
+      if (!mounted) return;
+      setState(() {
+        if (latestState.status == TodayCheckinStatus.approved) {
+          _stage = CheckinStage.approved;
           _celebrate = true;
-          _stage = CheckinStage.saved;
-        });
-      }
+        } else if (latestState.status == TodayCheckinStatus.pendingApproval) {
+          _stage = CheckinStage.pendingApproval;
+        } else if (latestState.status == TodayCheckinStatus.rejected) {
+          _stage = CheckinStage.rejected;
+          _rejectionReason = latestState.rejectionReason;
+        } else {
+          _stage = CheckinStage.savedLocal;
+        }
+      });
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -158,13 +283,54 @@ class _TodayScreenState extends State<TodayScreen> {
     showFajrSheet<void>(context, expand: true, builder: (_) => AssistSheet(onSaved: _refreshPending));
   }
 
+  ({String label, Color color, IconData icon}) _singleStatusPill(
+    FajrPalette p,
+    ({FajrDayWindow? active, FajrDayWindow? next}) window,
+  ) {
+    switch (_stage) {
+      case CheckinStage.approved:
+        return (label: 'تم الاعتماد', color: p.success, icon: Icons.verified_rounded);
+      case CheckinStage.rejected:
+        return (label: 'لم يُعتمد', color: p.danger, icon: Icons.error_outline_rounded);
+      case CheckinStage.savedLocal:
+        return (
+          label: _pending > 0 ? 'حُفظ محلياً' : 'بانتظار الاعتماد',
+          color: p.warning,
+          icon: Icons.cloud_upload_rounded,
+        );
+      case CheckinStage.pendingApproval:
+        return (label: 'بانتظار النصاب', color: p.info, icon: Icons.hourglass_top_rounded);
+      default:
+        if (_pending > 0) {
+          return (label: '$_pending بانتظار المزامنة', color: p.warning, icon: Icons.cloud_upload_rounded);
+        }
+        if (window.active != null) {
+          return (label: 'النافذة مفتوحة', color: p.success, icon: Icons.wb_twilight_rounded);
+        }
+        if (_schedule.isNotEmpty) {
+          return (label: 'النافذة مغلقة', color: p.secondaryLabel, icon: Icons.schedule_rounded);
+        }
+        return (label: 'بانتظار المزامنة', color: p.secondaryLabel, icon: Icons.sync_rounded);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final t = Theme.of(context).textTheme;
-    final session = context.services.session.session!;
-    final streak = _points?.currentStreak ?? session.currentStreak;
-    final effectiveStreak = _doneToday && !(_points?.attendedToday ?? false) ? streak + 1 : streak;
+    final live = context.services.session.session;
+    if (live != null) _session = live;
+    final session = live ?? _session;
+    if (session == null) return const SizedBox.shrink();
+
+    // Confirmed streak only — never increment optimistically before server approval.
+    final confirmedStreak = _points?.currentStreak ?? session.currentStreak;
+    final window = _windowState();
+    final pill = _singleStatusPill(p, window);
+    final streakHint = _points?.hint ??
+        (_stage == CheckinStage.savedLocal || _stage == CheckinStage.pendingApproval
+            ? 'السلسلة والنقاط تُحدَّث بعد اعتماد الحضور من الخادم.'
+            : null);
 
     return RefreshIndicator.adaptive(
       onRefresh: _load,
@@ -177,43 +343,86 @@ class _TodayScreenState extends State<TodayScreen> {
               padding: const EdgeInsets.fromLTRB(Gap.screen, Gap.md, Gap.screen, 120),
               sliver: SliverList.list(children: [
                 FadeSlideIn(
-                  child: Row(children: [
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(_greeting(), style: t.bodyMedium),
-                        Text(session.firstName, style: t.displaySmall),
-                      ]),
-                    ),
-                    if (_pending > 0)
-                      PopIn(child: StatusPill(label: '$_pending بانتظار المزامنة', color: p.warning, icon: Icons.cloud_upload_rounded))
-                    else
-                      StatusPill(label: session.mosqueName, color: p.accentText, icon: Icons.mosque_rounded),
-                  ]),
-                ),
-                const SizedBox(height: Gap.lg),
-                FadeSlideIn(index: 1, child: _FajrWindowCard(schedule: _schedule, now: _now)),
-                const SizedBox(height: Gap.md),
-                FadeSlideIn(
-                  index: 2,
-                  child: AnimatedSize(
-                    duration: Motion.of(context, Motion.medium),
-                    curve: Motion.enter,
-                    child: AnimatedSwitcher(
-                      duration: Motion.of(context, const Duration(milliseconds: 320)),
-                      switchInCurve: Motion.enter,
-                      transitionBuilder: (c, a) => FadeTransition(
-                        opacity: a,
-                        child: ScaleTransition(scale: Tween(begin: 0.96, end: 1.0).animate(a), child: c),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(_greeting(), style: t.bodyMedium),
+                          Text(session.firstName, style: t.displaySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          const SizedBox(height: 2),
+                          Row(children: [
+                            Icon(Icons.mosque_rounded, size: 14, color: p.secondaryLabel),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                session.mosqueName,
+                                style: t.bodySmall,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ]),
+                        ]),
                       ),
-                      child: KeyedSubtree(key: ValueKey(_stage), child: _checkinCard(p, t)),
+                      const SizedBox(width: Gap.sm),
+                      Flexible(
+                        flex: 0,
+                        child: StatusPill(label: pill.label, color: pill.color, icon: pill.icon),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: Gap.md),
+                // Decision-first hero: Fajr window readiness paired directly with check-in action.
+                FadeSlideIn(
+                  index: 1,
+                  child: FajrCard(
+                    color: switch (_stage) {
+                      CheckinStage.approved => p.successSoft,
+                      CheckinStage.savedLocal => p.accentSoft,
+                      CheckinStage.pendingApproval => p.info.withValues(alpha: 0.12),
+                      CheckinStage.rejected => p.danger.withValues(alpha: 0.12),
+                      _ => null,
+                    },
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _FajrWindowStrip(
+                          active: window.active,
+                          next: window.next,
+                          hasSchedule: _schedule.isNotEmpty,
+                          now: _now,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: Gap.md),
+                          child: Divider(height: 1, color: p.separator),
+                        ),
+                        AnimatedSize(
+                          duration: Motion.of(context, Motion.medium),
+                          curve: Motion.enter,
+                          child: AnimatedSwitcher(
+                            duration: Motion.of(context, const Duration(milliseconds: 300)),
+                            switchInCurve: Motion.enter,
+                            transitionBuilder: (c, a) => FadeTransition(
+                              opacity: a,
+                              child: ScaleTransition(scale: Tween(begin: 0.97, end: 1.0).animate(a), child: c),
+                            ),
+                            child: KeyedSubtree(
+                              key: ValueKey('$_stage-${_canCheckIn ? "open" : "closed"}'),
+                              child: _checkinBody(p, t, window),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
                 const SizedBox(height: Gap.md),
-                FadeSlideIn(index: 3, child: _StreakCard(streak: effectiveStreak, hint: _points?.hint)),
+                FadeSlideIn(index: 2, child: _StreakCard(streak: confirmedStreak, hint: streakHint)),
                 const SizedBox(height: Gap.md),
                 FadeSlideIn(
-                  index: 4,
+                  index: 3,
                   child: Row(children: [
                     Expanded(
                       child: _QuickAction(
@@ -249,42 +458,58 @@ class _TodayScreenState extends State<TodayScreen> {
     return 'مساء النور،';
   }
 
-  Widget _checkinCard(FajrPalette p, TextTheme t) {
+  Widget _checkinBody(
+    FajrPalette p,
+    TextTheme t,
+    ({FajrDayWindow? active, FajrDayWindow? next}) window,
+  ) {
     switch (_stage) {
       case CheckinStage.idle:
-        return FajrCard(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(color: p.accentSoft, shape: BoxShape.circle),
-                child: Icon(Icons.how_to_reg_rounded, color: p.accentText),
-              ),
-              const SizedBox(width: Gap.sm),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('هل أنت في المسجد؟', style: t.titleMedium),
-                  Text('سجّل حضورك في ثوانٍ — يعمل بدون إنترنت.', style: t.bodySmall),
-                ]),
-              ),
-            ]),
+        if (!_canCheckIn) {
+          final nextTime = window.next != null
+              ? _FajrWindowStrip.clock(DateTime.fromMillisecondsSinceEpoch(window.next!.adhanUtcMs))
+              : null;
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(
+              nextTime != null ? 'لم تفتح نافذة الفجر بعد' : 'أُغلقت نافذة الفجر لليوم',
+              style: t.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              nextTime != null
+                  ? 'يُفتح التسجيل تلقائياً عند أذان الفجر الساعة $nextTime.'
+                  : 'نلتقي فجر الغد بإذن الله عند أذان الفجر.',
+              style: t.bodySmall,
+            ),
             const SizedBox(height: Gap.md),
-            FajrButton(label: 'سجّل حضور الفجر', icon: Icons.touch_app_rounded, onPressed: _startCheckin),
-          ]),
-        );
+            FajrButton(
+              label: nextTime != null ? 'لم تفتح نافذة الفجر بعد' : 'أُغلقت نافذة الفجر لليوم',
+              icon: Icons.schedule_rounded,
+              onPressed: null,
+            ),
+          ]);
+        }
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          FajrButton(label: 'سجّل حضور الفجر', icon: Icons.touch_app_rounded, onPressed: _startCheckin),
+          const SizedBox(height: Gap.xs),
+          Text(
+            _schedule.isEmpty
+                ? 'تُحفظ البصمة محلياً ويُتحقق من نافذة الفجر عند المزامنة.'
+                : 'يعمل بدون إنترنت داخل المسجد — يُعتمد بعد المزامنة مع الخادم.',
+            style: t.bodySmall,
+            textAlign: TextAlign.center,
+          ),
+        ]);
       case CheckinStage.scanning:
-        return FajrCard(
-          child: Column(children: [
-            const _Radar(),
-            const SizedBox(height: Gap.md),
-            Text('نتأكد من وجودك في المسجد…', style: t.titleMedium),
-            const SizedBox(height: 2),
-            Text('نبحث عن هواتف المصلين حولك عبر البلوتوث', style: t.bodySmall, textAlign: TextAlign.center),
-          ]),
-        );
+        return Column(children: [
+          const _Radar(),
+          const SizedBox(height: Gap.md),
+          Text('نتأكد من وجودك في المسجد…', style: t.titleMedium),
+          const SizedBox(height: 2),
+          Text('نبحث عن هواتف المصلين حولك عبر البلوتوث', style: t.bodySmall, textAlign: TextAlign.center),
+        ]);
       case CheckinStage.bluetoothOff:
-        return _StageCard(
+        return _StageSection(
           icon: Icons.bluetooth_disabled_rounded,
           color: p.warning,
           title: 'شغّل البلوتوث',
@@ -295,7 +520,7 @@ class _TodayScreenState extends State<TodayScreen> {
           onSecondary: () => setState(() => _stage = CheckinStage.qrFallback),
         );
       case CheckinStage.qrFallback:
-        return _StageCard(
+        return _StageSection(
           icon: Icons.qr_code_scanner_rounded,
           color: p.info,
           title: 'لم نجد أحداً حولك',
@@ -306,7 +531,7 @@ class _TodayScreenState extends State<TodayScreen> {
           onSecondary: _startCheckin,
         );
       case CheckinStage.face:
-        return _StageCard(
+        return _StageSection(
           icon: Icons.face_retouching_natural_rounded,
           color: p.success,
           title: 'وجدنا المسجد — خطوة أخيرة',
@@ -315,37 +540,87 @@ class _TodayScreenState extends State<TodayScreen> {
           onAction: _confirmFace,
         );
       case CheckinStage.saving:
-        return const FajrCard(child: Center(child: Padding(padding: EdgeInsets.all(Gap.lg), child: CircularProgressIndicator.adaptive())));
-      case CheckinStage.saved:
+        return const Center(child: Padding(padding: EdgeInsets.all(Gap.md), child: CircularProgressIndicator.adaptive()));
+      case CheckinStage.savedLocal:
+        return Column(children: [
+          Container(
+            width: 60,
+            height: 60,
+            decoration: BoxDecoration(color: p.warning.withValues(alpha: 0.2), shape: BoxShape.circle),
+            child: Icon(Icons.cloud_upload_rounded, color: p.warning, size: 32),
+          ),
+          const SizedBox(height: Gap.sm),
+          Text('حُفظ حضورك على الهاتف', style: t.headlineSmall, textAlign: TextAlign.center),
+          const SizedBox(height: 4),
+          Text(
+            'لم يُعتمد بعد — سيتزامن تلقائياً فور توفر الإنترنت، وتُضاف النقاط والسلسلة بعد الاعتماد من الخادم.',
+            style: t.bodyMedium,
+            textAlign: TextAlign.center,
+          ),
+        ]);
+      case CheckinStage.pendingApproval:
+        return Column(children: [
+          Container(
+            width: 60,
+            height: 60,
+            decoration: BoxDecoration(color: p.info.withValues(alpha: 0.2), shape: BoxShape.circle),
+            child: Icon(Icons.hourglass_top_rounded, color: p.info, size: 32),
+          ),
+          const SizedBox(height: Gap.sm),
+          Text('بانتظار اعتماد الحضور', style: t.headlineSmall, textAlign: TextAlign.center),
+          const SizedBox(height: 4),
+          Text(
+            'وصل تسجيلك للخادم وبانتظار إكمال نصاب المسجد أو مراجعة المشرف — تُضاف النقاط عند الاعتماد.',
+            style: t.bodyMedium,
+            textAlign: TextAlign.center,
+          ),
+        ]);
+      case CheckinStage.approved:
         return ConfettiBurst(
           play: _celebrate,
-          child: FajrCard(
-            color: p.successSoft,
-            child: Column(children: [
-              PopIn(
-                child: Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(color: p.success, shape: BoxShape.circle),
-                  child: Icon(Icons.check_rounded, color: p.background, size: 40),
-                ),
+          child: Column(children: [
+            PopIn(
+              child: Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(color: p.success, shape: BoxShape.circle),
+                child: Icon(Icons.check_rounded, color: p.background, size: 36),
               ),
-              const SizedBox(height: Gap.md),
-              Text('تقبّل الله طاعتك!', style: t.headlineSmall),
-              const SizedBox(height: 2),
-              Text(
-                _pending > 0 ? 'سُجّل حضورك، وسيتزامن تلقائياً عند توفر الإنترنت.' : 'سُجّل حضورك لهذا الفجر.',
-                style: t.bodyMedium,
-                textAlign: TextAlign.center,
-              ),
-            ]),
-          ),
+            ),
+            const SizedBox(height: Gap.sm),
+            Text('تم اعتماد حضورك!', style: t.headlineSmall, textAlign: TextAlign.center),
+            const SizedBox(height: 4),
+            Text(
+              'تقبّل الله طاعتك — أُضيف حضورك ونقاطك لهذا الفجر.',
+              style: t.bodyMedium,
+              textAlign: TextAlign.center,
+            ),
+          ]),
         );
+      case CheckinStage.rejected:
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: p.danger.withValues(alpha: 0.18), shape: BoxShape.circle),
+              child: Icon(Icons.error_outline_rounded, color: p.danger),
+            ),
+            const SizedBox(width: Gap.sm),
+            Expanded(child: Text('لم يُعتمد التسجيل', style: t.titleMedium)),
+          ]),
+          const SizedBox(height: Gap.xs),
+          Text(OfflineOutboxService.describeRejectionReason(_rejectionReason), style: t.bodyMedium),
+          if (_canCheckIn) ...[
+            const SizedBox(height: Gap.md),
+            FajrButton(label: 'إعادة المحاولة', icon: Icons.refresh_rounded, onPressed: _startCheckin),
+          ],
+        ]);
     }
   }
 }
 
-class _StageCard extends StatelessWidget {
+class _StageSection extends StatelessWidget {
   final IconData icon;
   final Color color;
   final String title;
@@ -355,7 +630,7 @@ class _StageCard extends StatelessWidget {
   final String? secondary;
   final VoidCallback? onSecondary;
 
-  const _StageCard({
+  const _StageSection({
     required this.icon,
     required this.color,
     required this.title,
@@ -369,60 +644,59 @@ class _StageCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return FajrCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(color: color.withValues(alpha: 0.16), shape: BoxShape.circle),
-            child: Icon(icon, color: color),
-          ),
-          const SizedBox(width: Gap.sm),
-          Expanded(child: Text(title, style: t.titleMedium)),
-        ]),
-        const SizedBox(height: Gap.sm),
-        Text(message, style: t.bodyMedium),
-        const SizedBox(height: Gap.md),
-        FajrButton(label: action, onPressed: onAction),
-        if (secondary != null) ...[
-          const SizedBox(height: Gap.xs),
-          Center(child: FajrButton.plain(label: secondary!, onPressed: onSecondary)),
-        ],
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(color: color.withValues(alpha: 0.16), shape: BoxShape.circle),
+          child: Icon(icon, color: color),
+        ),
+        const SizedBox(width: Gap.sm),
+        Expanded(child: Text(title, style: t.titleMedium)),
       ]),
-    );
+      const SizedBox(height: Gap.xs),
+      Text(message, style: t.bodyMedium),
+      const SizedBox(height: Gap.md),
+      FajrButton(label: action, onPressed: onAction),
+      if (secondary != null) ...[
+        const SizedBox(height: Gap.xs),
+        Center(child: FajrButton.plain(label: secondary!, onPressed: onSecondary)),
+      ],
+    ]);
   }
 }
 
-/// Countdown to the next Fajr window, or the time left while it is open.
-class _FajrWindowCard extends StatelessWidget {
-  final List<FajrDayWindow> schedule;
+/// Compact Fajr window readiness strip inside the primary hero card.
+class _FajrWindowStrip extends StatelessWidget {
+  final FajrDayWindow? active;
+  final FajrDayWindow? next;
+  final bool hasSchedule;
   final DateTime now;
 
-  const _FajrWindowCard({required this.schedule, required this.now});
+  const _FajrWindowStrip({
+    required this.active,
+    required this.next,
+    required this.hasSchedule,
+    required this.now,
+  });
 
   @override
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final t = Theme.of(context).textTheme;
     final ms = now.millisecondsSinceEpoch;
-    FajrDayWindow? current;
-    FajrDayWindow? next;
-    for (final w in schedule) {
-      if (ms >= w.adhanUtcMs && ms <= w.windowClosesUtcMs) current = w;
-      if (w.adhanUtcMs > ms && (next == null || w.adhanUtcMs < next.adhanUtcMs)) next = w;
-    }
 
     String title;
     String big;
     double progress;
-    if (current != null) {
-      final left = Duration(milliseconds: current.windowClosesUtcMs - ms);
+    if (active != null) {
+      final left = Duration(milliseconds: active!.windowClosesUtcMs - ms);
       title = 'نافذة الفجر مفتوحة الآن';
       big = _fmt(left);
-      progress = 1 - left.inMilliseconds / math.max(1, current.windowClosesUtcMs - current.adhanUtcMs);
+      progress = 1 - left.inMilliseconds / math.max(1, active!.windowClosesUtcMs - active!.adhanUtcMs);
     } else if (next != null) {
-      final left = Duration(milliseconds: next.adhanUtcMs - ms);
+      final left = Duration(milliseconds: next!.adhanUtcMs - ms);
       title = 'أذان الفجر بعد';
       big = _fmt(left);
       progress = (1 - left.inMinutes / (24 * 60)).clamp(0.0, 1.0);
@@ -432,50 +706,61 @@ class _FajrWindowCard extends StatelessWidget {
       progress = 0;
     }
 
-    return FajrCard(
-      child: Row(children: [
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: t.titleSmall?.copyWith(color: p.secondaryLabel)),
-            const SizedBox(height: 2),
-            Directionality(
+    return Row(children: [
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: t.titleSmall?.copyWith(color: p.secondaryLabel)),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: Directionality(
               textDirection: TextDirection.ltr,
-              child: Text(big, style: t.displaySmall?.copyWith(fontFamily: 'NotoSansArabic', fontSize: 40, height: 1.15, fontFeatures: const [FontFeature.tabularFigures()])),
-            ),
-            if (schedule.isEmpty)
-              Text('تظهر بعد أول مزامنة مع الإنترنت', style: t.bodySmall)
-            else if (next != null && current == null)
-              Text('الإقامة ${_clock(DateTime.fromMillisecondsSinceEpoch(next.iqamahUtcMs))}', style: t.bodySmall),
-            const SizedBox(height: Gap.sm),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: progress),
-                duration: Motion.of(context, const Duration(milliseconds: 900)),
-                curve: Motion.enter,
-                builder: (_, v, __) => LinearProgressIndicator(value: v, minHeight: 6, backgroundColor: p.surfaceRaised, color: p.accent),
+              child: Text(
+                big,
+                style: t.displaySmall?.copyWith(
+                  fontFamily: 'NotoSansArabic',
+                  fontSize: 34,
+                  height: 1.15,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
-          ]),
-        ),
-        const SizedBox(width: Gap.md),
-        // The sun rises in its own tile as Fajr approaches.
-        ClipPath(
-          clipper: ShapeBorderClipper(shape: continuous(Radii.tile)),
-          child: SizedBox(
-            width: 116,
-            height: 116,
-            child: DawnHorizon(height: 116, progress: current != null ? 1 : 0.35 + 0.65 * progress),
           ),
+          if (!hasSchedule)
+            Text('تظهر المواعيد بعد أول مزامنة مع الإنترنت', style: t.bodySmall)
+          else if (active != null)
+            Text('الإقامة ${clock(DateTime.fromMillisecondsSinceEpoch(active!.iqamahUtcMs))}', style: t.bodySmall)
+          else if (next != null)
+            Text('الإقامة ${clock(DateTime.fromMillisecondsSinceEpoch(next!.iqamahUtcMs))}', style: t.bodySmall),
+          const SizedBox(height: Gap.sm),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: progress),
+              duration: Motion.of(context, const Duration(milliseconds: 900)),
+              curve: Motion.enter,
+              builder: (_, v, __) => LinearProgressIndicator(value: v, minHeight: 6, backgroundColor: p.surfaceRaised, color: p.accent),
+            ),
+          ),
+        ]),
+      ),
+      const SizedBox(width: Gap.md),
+      ClipPath(
+        clipper: ShapeBorderClipper(shape: continuous(Radii.tile)),
+        child: SizedBox(
+          width: 84,
+          height: 84,
+          child: DawnHorizon(height: 84, progress: active != null ? 1 : 0.35 + 0.65 * progress),
         ),
-      ]),
-    );
+      ),
+    ]);
   }
 
   static String _two(int v) => v.toString().padLeft(2, '0');
   static String _fmt(Duration d) =>
       d.inHours > 0 ? '${_two(d.inHours)}:${_two(d.inMinutes % 60)}:${_two(d.inSeconds % 60)}' : '${_two(d.inMinutes)}:${_two(d.inSeconds % 60)}';
-  static String _clock(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
+  static String clock(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
 }
 
 class _StreakCard extends StatelessWidget {

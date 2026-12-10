@@ -32,6 +32,7 @@ class _AppShellState extends State<AppShell> {
   late int _index = widget.initialIndex;
   final Set<String> _visited = {};
   bool _hasSwitched = false;
+  bool _isSupervisor = false;
 
   List<_Tab> _tabs(bool supervisor) => [
         _Tab('today', 'اليوم', Icons.wb_twilight_outlined, Icons.wb_twilight_rounded, () => const TodayScreen()),
@@ -43,8 +44,9 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final isSupervisor = context.services.session.session?.isSupervisor ?? false;
-    final tabs = _tabs(isSupervisor);
+    final session = context.services.session.session;
+    if (session != null) _isSupervisor = session.isSupervisor;
+    final tabs = _tabs(_isSupervisor);
     if (_index >= tabs.length) _index = 0;
     _visited.add(tabs[_index].id);
     final p = FajrPalette.of(context);

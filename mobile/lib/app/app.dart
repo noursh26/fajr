@@ -74,7 +74,12 @@ class _SessionGateState extends State<SessionGate> {
       if (s != null) {
         services.session.set(s);
         // Refresh quietly in the background (offline pack, streak, points).
-        services.backend.refreshSession(s).then(services.session.set).catchError((_) {});
+        // Guard against restoring a session if the user logged out while refresh was in flight.
+        services.backend.refreshSession(s).then((updated) {
+          if (services.session.session?.userId == s.userId) {
+            services.session.set(updated);
+          }
+        }).catchError((_) {});
       }
     }
     if (mounted) setState(() => _loading = false);
@@ -86,13 +91,14 @@ class _SessionGateState extends State<SessionGate> {
     return ListenableBuilder(
       listenable: services.session,
       builder: (context, _) {
+        final current = services.session.session;
         final Widget child;
         if (_loading) {
           child = const _Splash(key: ValueKey('splash'));
-        } else if (services.session.session == null) {
+        } else if (current == null) {
           child = const WelcomeScreen(key: ValueKey('welcome'));
         } else {
-          child = AppShell(key: ValueKey('shell-${services.session.session!.userId}'));
+          child = AppShell(key: ValueKey('shell-${current.userId}'));
         }
         return AnimatedSwitcher(
           duration: Motion.of(context, const Duration(milliseconds: 420)),

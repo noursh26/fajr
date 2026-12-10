@@ -60,9 +60,7 @@ class DevicePasskeyVault implements PasskeyVault {
   Future<bool> isSupported() async {
     try {
       return await _auth.isDeviceSupported();
-    } on PlatformException {
-      return false;
-    } on MissingPluginException {
+    } catch (_) {
       return false;
     }
   }
@@ -74,7 +72,7 @@ class DevicePasskeyVault implements PasskeyVault {
         localizedReason: reason,
         options: const AuthenticationOptions(stickyAuth: true, biometricOnly: false),
       );
-    } on PlatformException {
+    } catch (_) {
       return false;
     }
   }
@@ -113,8 +111,12 @@ class DevicePasskeyVault implements PasskeyVault {
 
   @override
   Future<void> clear() async {
-    await _storage.delete(key: _seedKey);
-    await _storage.delete(key: _metaKey);
+    try {
+      await _storage.delete(key: _seedKey);
+      await _storage.delete(key: _metaKey);
+    } catch (_) {
+      // Ignore secure-storage errors on logout/account deletion.
+    }
   }
 }
 

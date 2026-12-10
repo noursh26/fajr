@@ -18,6 +18,7 @@ class AccountScreen extends StatefulWidget {
 }
 
 class _AccountScreenState extends State<AccountScreen> {
+  UserSession? _session;
   StoredPasskey? _passkey;
   bool _passkeyBusy = false;
 
@@ -34,7 +35,8 @@ class _AccountScreenState extends State<AccountScreen> {
 
   Future<void> _togglePasskey() async {
     final services = context.services;
-    final session = services.session.session!;
+    final session = services.session.session ?? _session;
+    if (session == null) return;
     setState(() => _passkeyBusy = true);
     try {
       if (_passkey == null) {
@@ -118,7 +120,10 @@ class _AccountScreenState extends State<AccountScreen> {
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final t = Theme.of(context).textTheme;
-    final s = context.services.session.session!;
+    final live = context.services.session.session;
+    if (live != null) _session = live;
+    final s = live ?? _session;
+    if (s == null) return const SizedBox.shrink();
     return ListView(
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.fromLTRB(Gap.screen, MediaQuery.paddingOf(context).top + Gap.md, Gap.screen, 120),

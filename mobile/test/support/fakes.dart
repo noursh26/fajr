@@ -4,6 +4,7 @@ import 'package:fajr_mobile/core/api/fajr_backend.dart';
 import 'package:fajr_mobile/core/api/models.dart';
 import 'package:fajr_mobile/core/ble/mosque_mesh_service.dart';
 import 'package:fajr_mobile/core/passkey/passkey_service.dart';
+import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
 import 'package:fajr_mobile/features/face/face_scan_screen.dart';
 
@@ -45,8 +46,27 @@ class FakeBackend implements FajrBackend {
   BackendException? loginError;
   BackendException? registerError;
   bool failPoints = false;
+  bool attendedToday = false;
+  int streakDays = 9;
+  List<FajrDayWindow>? scheduleOverride;
   final List<(int, String)> passkeys = [];
   String nextChallenge = 'challenge-1';
+
+  FakeBackend({this.scheduleOverride});
+
+  /// Creates a FakeBackend whose Fajr window is currently open around `DateTime.now()`.
+  factory FakeBackend.openNow() {
+    final now = DateTime.now();
+    final adhan = now.subtract(const Duration(minutes: 5));
+    return FakeBackend(scheduleOverride: [
+      FajrDayWindow(
+        fajrDate: now.toIso8601String().substring(0, 10),
+        adhanUtcMs: adhan.millisecondsSinceEpoch,
+        iqamahUtcMs: adhan.add(const Duration(minutes: 20)).millisecondsSinceEpoch,
+        windowClosesUtcMs: adhan.add(const Duration(minutes: 30)).millisecondsSinceEpoch,
+      ),
+    ]);
+  }
 
   @override
   Future<List<MosqueOption>> fetchMosques() async => const [
@@ -93,6 +113,7 @@ class FakeBackend implements FajrBackend {
 
   @override
   Future<List<FajrDayWindow>> cachedSchedule() async {
+    if (scheduleOverride != null) return scheduleOverride!;
     final base = DateTime(2026, 12, 11, 5, 12);
     return [
       FajrDayWindow(
@@ -133,23 +154,24 @@ class FakeBackend implements FajrBackend {
   @override
   Future<PointsSummary> fetchMyPoints() async {
     if (failPoints) throw const BackendException('تعذّر الاتصال بالخادم');
-    return const PointsSummary(
+    return PointsSummary(
       totalPoints: 186,
       checkinPoints: 171,
       adjustmentPoints: 15,
-      currentStreak: 9,
+      currentStreak: streakDays,
       longestStreak: 14,
       approvedDays: 17,
+      attendedToday: attendedToday,
       nextPotential: 25,
-      nextMilestone: Milestone(at: 14, points: 30, left: 5),
+      nextMilestone: const Milestone(at: 14, points: 30, left: 5),
       hint: 'احضر غداً لتصل إلى 10 أيام متتالية وتربح نقاطاً أكثر كل يوم.',
-      rules: [
+      rules: const [
         PointsRuleInfo(name: 'حضور الفجر', kind: 'completion', description: '10 نقاط لكل فجر في المسجد'),
         PointsRuleInfo(name: 'التبكير', kind: 'early_bonus', description: '5 نقاط إضافية عند الحضور قبل الإقامة'),
         PointsRuleInfo(name: 'الاستمرار', kind: 'escalating', description: 'نقطة إضافية عن كل يوم متتالٍ حتى 10'),
         PointsRuleInfo(name: 'أسبوع كامل', kind: 'streak_bonus', description: '30 نقطة كل 7 أيام متتالية'),
       ],
-      timeline: [
+      timeline: const [
         PointsEntry(type: 'checkin', date: '2026-12-10', points: 24, title: 'حضور الفجر', isEarly: true, breakdown: [
           PointsBreakdownItem('حضور الفجر', 10),
           PointsBreakdownItem('التبكير', 5),
@@ -212,10 +234,28 @@ class FakeBackend implements FajrBackend {
 class FakeEngine implements CheckinEngine {
   ProbeOutcome outcome = ProbeOutcome.nearby;
   bool done = false;
+  TodayCheckinState todayState = TodayCheckinState.none;
   int pending = 0;
   final List<String> calls = [];
   String? ownFaceProblem;
   String? peerFaceProblem;
+  void Function(OutboxSyncReport report)? _onSynced;
+
+  void emitSync(OutboxSyncReport report) {
+    pending = (pending - report.syncedRecords).clamp(0, 999);
+    if (report.selfOutcome != null) {
+      final o = report.selfOutcome!;
+      todayState = TodayCheckinState(
+        status: o.isApproved
+            ? TodayCheckinStatus.approved
+            : o.isRejected
+                ? TodayCheckinStatus.rejected
+                : TodayCheckinStatus.pendingApproval,
+        rejectionReason: o.rejectionReason,
+      );
+    }
+    _onSynced?.call(report);
+  }
 
   @override
   Future<ProbeOutcome> probe({required int mosqueId, required int userId}) async {
@@ -231,6 +271,7 @@ class FakeEngine implements CheckinEngine {
     calls.add('self:$mosqueId:$userId');
     pending++;
     done = true;
+    todayState = const TodayCheckinState(status: TodayCheckinStatus.savedLocally);
   }
 
   @override
@@ -249,10 +290,15 @@ class FakeEngine implements CheckinEngine {
   Future<int> pendingCount() async => pending;
 
   @override
-  void startAutoSync(void Function(int synced) onSynced) {}
+  void startAutoSync(void Function(OutboxSyncReport report) onSynced) {
+    _onSynced = onSynced;
+  }
 
   @override
   Future<bool> checkedInToday(int userId) async => done;
+
+  @override
+  Future<TodayCheckinState> todayCheckinState(int userId) async => todayState;
 
   @override
   Future<String?> validateOwnFace(FaceCapture capture) async => ownFaceProblem;

@@ -71,6 +71,8 @@ class HttpFajrBackend implements FajrBackend {
   Future<T> _guard<T>(Future<T> Function() run, {String fallback = 'تعذّر الاتصال بالخادم — تحقق من الإنترنت وحاول مجدداً.'}) async {
     try {
       return await run();
+    } on BackendException {
+      rethrow;
     } on DioException catch (e) {
       final body = e.response?.data;
       if (body is Map) {
@@ -85,6 +87,8 @@ class HttpFajrBackend implements FajrBackend {
         }
       }
       throw BackendException(fallback, status: e.response?.statusCode);
+    } catch (_) {
+      throw BackendException(fallback);
     }
   }
 
@@ -242,6 +246,7 @@ class HttpFajrBackend implements FajrBackend {
     } catch (_) {}
     _session = null;
     _dio.options.headers.remove('Authorization');
+    _outbox.clearAuthToken();
   }
 
   @override
@@ -249,6 +254,8 @@ class HttpFajrBackend implements FajrBackend {
         await _dio.delete('/account');
         await _storage.deleteAll();
         _session = null;
+        _dio.options.headers.remove('Authorization');
+        _outbox.clearAuthToken();
       });
 
   // ------------------------------------------------------------------ passkeys

@@ -322,23 +322,28 @@ export default function PointsPanel({
 
   const dirty = JSON.stringify(rules) !== saved || cap !== savedCap;
 
-  // Live preview: re-simulate shortly after every edit.
+  // Live preview: re-simulate shortly after every edit and cancel stale in-flight requests.
   const seq = useRef(0);
   useEffect(() => {
     if (!campaignId || loading) return;
     const id = ++seq.current;
+    const controller = new AbortController();
     const t = setTimeout(async () => {
       try {
-        const p = await fajrApi.previewPointRules(token, campaignId, rules, cap, pattern);
+        const p = await fajrApi.previewPointRules(token, campaignId, rules, cap, pattern, controller.signal);
         if (id === seq.current) {
           setPreview(p);
           setPreviewError(null);
         }
       } catch (e) {
+        if ((e as Error)?.name === "AbortError") return;
         if (id === seq.current) setPreviewError((e as Error).message);
       }
     }, 350);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      controller.abort();
+    };
   }, [rules, cap, pattern, campaignId, token, loading]);
 
   const update = (i: number, patch: Partial<PointRuleItem>) =>
@@ -608,7 +613,7 @@ export default function PointsPanel({
           <div className="rounded-[24px] bg-[var(--ivory)] p-5">
               <p className="font-bold">جرّب سيناريو بنفسك</p>
               <p className="mb-3 text-[13px] text-[var(--dusk)]">اضغط على أي يوم لتغيير حالته، ثم اختر «سيناريو مخصص» أعلاه.</p>
-              <div className="grid grid-cols-10 gap-1.5" dir="ltr">
+              <div className="grid grid-cols-5 gap-2 sm:grid-cols-6" dir="ltr">
                 {pattern.split("").map((ch, i) => (
                   <button
                     key={i}
@@ -617,7 +622,7 @@ export default function PointsPanel({
                       setPattern((p) => p.slice(0, i) + PATTERN_CYCLE[ch] + p.slice(i + 1));
                       setPreviewKey("custom");
                     }}
-                    className={`fajr-press aspect-square rounded-[10px] text-[11px] font-bold ${PATTERN_META[ch].cls}`}
+                    className={`fajr-press flex min-h-10 min-w-10 items-center justify-center rounded-[12px] text-xs font-bold ${PATTERN_META[ch].cls}`}
                     title={`اليوم ${i + 1}: ${PATTERN_META[ch].label}`}
                     aria-label={`اليوم ${i + 1}: ${PATTERN_META[ch].label}`}
                   >
@@ -762,20 +767,23 @@ function AdjustmentsSection({
         <h3 className="text-lg">منح أو خصم نقاط يدوياً</h3>
         <div className="rounded-[24px] bg-[var(--ivory)] p-5">
           <div className="flex h-12 items-center gap-2 rounded-full bg-[var(--paper)] px-4">
-            <Search className="h-4 w-4 text-[var(--dusk)]" />
+            <Search className="h-4 w-4 text-[var(--dusk)]" aria-hidden="true" />
+            <label htmlFor="points-student-search" className="sr-only">
+              بحث عن طالب بالاسم أو الرمز
+            </label>
             <input
+              id="points-student-search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="ابحث بالاسم أو الرمز"
               className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--dusk)]"
-              aria-label="بحث عن طالب"
             />
             <button
               type="button"
               onClick={() =>
                 setSelected((s) => (filtered.every((u) => s.has(u.id)) ? new Set() : new Set(filtered.map((u) => u.id))))
               }
-              className="fajr-press shrink-0 rounded-full px-3 py-1.5 text-xs font-bold text-[var(--accent-light)]"
+              className="fajr-press min-h-10 shrink-0 rounded-full px-3 py-1.5 text-xs font-bold text-[var(--accent-light)]"
             >
               {filtered.length > 0 && filtered.every((u) => selected.has(u.id)) ? "إلغاء التحديد" : "تحديد الكل"}
             </button>
@@ -848,13 +856,16 @@ function AdjustmentsSection({
               </button>
             ))}
           </div>
+          <label htmlFor="points-reason-input" className="sr-only">
+            سبب التعديل اليدوي للنقاط
+          </label>
           <input
+            id="points-reason-input"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="السبب كما سيراه الطالب، مثلاً: فاز بمسابقة الحفظ"
             maxLength={255}
             className="mt-4 h-12 w-full rounded-full bg-[var(--paper)] px-4 text-sm outline-none placeholder:text-[var(--dusk)] focus:ring-2 focus:ring-[var(--amber)]"
-            aria-label="السبب"
           />
           <button
             type="button"

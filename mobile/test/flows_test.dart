@@ -1,5 +1,6 @@
 import 'package:fajr_mobile/app/checkin_engine.dart';
 import 'package:fajr_mobile/core/api/models.dart';
+import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/design/visuals.dart';
 import 'package:fajr_mobile/features/account/account_screen.dart';
 import 'package:fajr_mobile/features/face/face_scan_screen.dart';
@@ -34,7 +35,7 @@ void main() {
 
   testWidgets('new account: one question per step, automatic username, passkey offer', (tester) async {
     setPhone(tester);
-    final backend = FakeBackend();
+    final backend = FakeBackend.openNow();
     final engine = FakeEngine();
     final scans = <FaceScanMode>[];
     await pumpApp(tester, fakeServices(backend: backend, engine: engine, onScan: (m) {
@@ -131,7 +132,7 @@ void main() {
 
   testWidgets('sign in with username and PIN; wrong PIN shakes and clears', (tester) async {
     setPhone(tester);
-    final backend = FakeBackend()..loginError = const BackendException('اسم المستخدم أو الرمز غير صحيح');
+    final backend = FakeBackend.openNow()..loginError = const BackendException('اسم المستخدم أو الرمز غير صحيح');
     await pumpApp(tester, fakeServices(backend: backend));
     await tapText(tester, 'لدي حساب — تسجيل الدخول');
     await tester.enterText(find.byType(TextField).first, 'mohammad.a.4821');
@@ -146,23 +147,76 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('check-in: Bluetooth finds the mosque → face → saved', (tester) async {
+  testWidgets('check-in: closed window blocks premature check-in before Adhan', (tester) async {
     setPhone(tester);
     final engine = FakeEngine();
-    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    // 32 minutes before Adhan (05:12) — check-in must be blocked cleanly.
+    await pumpScreen(
+      tester,
+      fakeServices(backend: FakeBackend(), engine: engine, session: demoSession),
+      Scaffold(body: TodayScreen(now: () => DateTime(2026, 12, 11, 4, 40))),
+    );
+    expect(find.text('لم تفتح نافذة الفجر بعد'), findsWidgets);
+    expect(find.text('سجّل حضور الفجر'), findsNothing);
+    expect(engine.calls, isEmpty);
+    await unmount(tester);
+  });
+
+  testWidgets('check-in: Bluetooth finds the mosque → face → saved locally → approved / rejected', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend.openNow();
+    final engine = FakeEngine();
+    await pumpApp(tester, fakeServices(backend: backend, engine: engine, session: demoSession));
     await tapText(tester, 'سجّل حضور الفجر');
     expect(find.text('وجدنا المسجد — خطوة أخيرة'), findsOneWidget);
     await tapText(tester, 'تأكيد بالوجه');
-    expect(find.text('تقبّل الله طاعتك!'), findsOneWidget);
+    // Saved locally only: must NOT claim server approval or optimistically increment streak (stays 9).
+    expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
+    expect(find.text('تم اعتماد حضورك!'), findsNothing);
+    expect(find.text('9'), findsOneWidget);
+    expect(find.text('10'), findsNothing);
     expect(engine.calls, ['probe', 'self:1:7']);
-    expect(find.textContaining('سيتزامن تلقائياً'), findsOneWidget);
+
+    // Server sync approves the check-in -> transitions to approved & pulls confirmed streak.
+    backend.attendedToday = true;
+    backend.streakDays = 10;
+    engine.emitSync(const OutboxSyncReport(
+      syncedRecords: 1,
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'approved', pointsAwarded: 15),
+    ));
+    await settle(tester);
+    expect(find.text('تم اعتماد حضورك!'), findsOneWidget);
+    expect(find.text('10'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('check-in: server rejection surfaces Arabic reason honestly', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend.openNow();
+    final engine = FakeEngine();
+    await pumpApp(tester, fakeServices(backend: backend, engine: engine, session: demoSession));
+    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'تأكيد بالوجه');
+    expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
+
+    engine.emitSync(const OutboxSyncReport(
+      syncedRecords: 1,
+      selfOutcome: SyncedSelfCheckinOutcome(
+        fajrDate: '2026-12-11',
+        status: 'rejected',
+        rejectionReason: 'outside_30min_fajr_window',
+      ),
+    ));
+    await settle(tester);
+    expect(find.text('لم يُعتمد التسجيل'), findsOneWidget);
+    expect(find.text('تم التسجيل خارج نافذة صلاة الفجر المسموحة.'), findsWidgets);
     await unmount(tester);
   });
 
   testWidgets('check-in: nobody nearby → QR fallback; Bluetooth off → guidance', (tester) async {
     setPhone(tester);
     final engine = FakeEngine()..outcome = ProbeOutcome.nobody;
-    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
     await tapText(tester, 'سجّل حضور الفجر');
     expect(find.text('لم نجد أحداً حولك'), findsOneWidget);
     await tapText(tester, 'مسح رمز QR');
@@ -171,7 +225,7 @@ void main() {
 
     engine.outcome = ProbeOutcome.bluetoothOff;
     await unmount(tester);
-    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
     await tapText(tester, 'سجّل حضور الفجر');
     expect(find.text('شغّل البلوتوث'), findsOneWidget);
     await unmount(tester);
@@ -180,11 +234,12 @@ void main() {
   testWidgets('a face that does not match is refused and nothing is saved', (tester) async {
     setPhone(tester);
     final engine = FakeEngine()..ownFaceProblem = 'الوجه لا يطابق صاحب الحساب';
-    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
     await tapText(tester, 'سجّل حضور الفجر');
     await tapText(tester, 'تأكيد بالوجه');
     expect(engine.calls, ['probe']);
-    expect(find.text('تقبّل الله طاعتك!'), findsNothing);
+    expect(find.text('حُفظ حضورك على الهاتف'), findsNothing);
+    expect(find.text('تم اعتماد حضورك!'), findsNothing);
     await unmount(tester);
   });
 
@@ -317,6 +372,61 @@ void main() {
     expect(find.byType(PointsScreen), findsNothing);
     expect(find.byType(LeaderboardScreen), findsNothing);
     expect(find.byType(AccountScreen), findsNothing);
+
+    // Logging out with animations enabled while TodayScreen's 1s timer ticks must not throw.
+    await tapText(tester, 'حسابي');
+    await tapText(tester, 'تسجيل الخروج');
+    await tapText(tester, 'تسجيل الخروج', last: true);
+    await tester.pump(const Duration(milliseconds: 1100));
+    await settle(tester);
+    expect(find.text('إنشاء حساب جديد'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await unmount(tester);
+  });
+
+  testWidgets('TodayScreen has zero layout overflow at 320x640 with 135% text scale across check-in states', (tester) async {
+    tester.view.physicalSize = const Size(960, 1920); // 320 x 640 @3x
+    tester.view.devicePixelRatio = 3;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(() {
+      tester.view.reset();
+      tester.platformDispatcher.clearAllTestValues();
+    });
+
+    final backend = FakeBackend.openNow();
+    final engine = FakeEngine();
+    await pumpApp(tester, fakeServices(backend: backend, engine: engine, session: demoSession));
+    expect(tester.takeException(), isNull);
+
+    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'تأكيد بالوجه');
+    expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    engine.emitSync(const OutboxSyncReport(
+      syncedRecords: 1,
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'awaiting_quorum'),
+    ));
+    await settle(tester);
+    expect(find.text('بانتظار اعتماد الحضور'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    engine.emitSync(const OutboxSyncReport(
+      syncedRecords: 1,
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'rejected', rejectionReason: 'outside_mosque_geofence'),
+    ));
+    await settle(tester);
+    expect(find.text('لم يُعتمد التسجيل'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    engine.emitSync(const OutboxSyncReport(
+      syncedRecords: 1,
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'approved', pointsAwarded: 15),
+    ));
+    await settle(tester);
+    expect(find.text('تم اعتماد حضورك!'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await unmount(tester);
   });
 }

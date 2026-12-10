@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   Award,
   Check,
   Copy,
@@ -12,6 +13,7 @@ import {
   Fingerprint,
   HeartHandshake,
   Lock,
+  RefreshCw,
   Share2,
   Shield,
   ShieldCheck,
@@ -41,30 +43,54 @@ export default function DownloadClient() {
   const [release, setRelease] = useState<ReleaseManifest | null>(null);
   const [loading, setLoading] = useState(true);
   const [manifestMissing, setManifestMissing] = useState(false);
+  const [manifestTick, setManifestTick] = useState(0);
   const [origin, setOrigin] = useState("https://fajr.nourxtech.com");
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [downloadTapped, setDownloadTapped] = useState(false);
 
+  const retryManifest = useCallback(() => {
+    setLoading(true);
+    setManifestTick((n) => n + 1);
+  }, []);
+
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      setOrigin(window.location.origin);
-    }
+    let active = true;
+    const currentOrigin =
+      typeof window !== "undefined" ? window.location.origin : "https://fajr.nourxtech.com";
 
     fetch("/downloads/release.json", { cache: "no-store" })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as ReleaseManifest;
+        const data = (await res.json()) as Partial<ReleaseManifest>;
+        if (!data || (!data.versioned_url && !data.download_url)) {
+          throw new Error("Invalid release manifest");
+        }
+        return data as ReleaseManifest;
       })
       .then((data) => {
+        if (!active) return;
+        setOrigin(currentOrigin);
         setRelease(data);
         setManifestMissing(false);
       })
       .catch(() => {
+        if (!active) return;
+        setOrigin(currentOrigin);
+        setRelease(null);
         setManifestMissing(true);
       })
-      .finally(() => setLoading(false));
-  }, []);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
 
+    return () => {
+      active = false;
+    };
+  }, [manifestTick]);
+
+  const hasRelease = Boolean(release && (release.versioned_url || release.download_url));
+  const primaryApkPath = release?.versioned_url || release?.download_url || "";
+  const primaryFileName = release?.file_name || release?.latest_file_name || "fajr-latest.apk";
   const directApkPath = release?.download_url || "/downloads/fajr-latest.apk";
   const directApkFullUrl = `${origin}${directApkPath}`;
   const downloadPageUrl = `${origin}/`;
@@ -141,30 +167,62 @@ export default function DownloadClient() {
 
               {/* Primary Amber CTA + Share */}
               <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center">
-                <a
-                  href={directApkPath}
-                  download={release?.latest_file_name || "fajr-latest.apk"}
-                  onClick={() => {
-                    setDownloadTapped(true);
-                    setTimeout(() => setDownloadTapped(false), 3500);
-                  }}
-                  className="fajr-press inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)] px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] shadow-lg hover:brightness-105 sm:px-6 sm:py-4 sm:text-base"
-                >
-                  {downloadTapped ? (
-                    <>
-                      <Check className="h-5 w-5 shrink-0" />
-                      <span>بدأ التحميل الآن...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="h-5 w-5 shrink-0" />
-                      <span>
-                        تحميل التطبيق الآن (APK)
-                        {release?.size_mb ? ` · ${release.size_mb}` : ""}
-                      </span>
-                    </>
-                  )}
-                </a>
+                {loading ? (
+                  <button
+                    type="button"
+                    disabled
+                    aria-busy="true"
+                    className="inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)]/70 px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] sm:px-6 sm:py-4 sm:text-base"
+                  >
+                    <RefreshCw className="h-5 w-5 shrink-0 animate-spin" />
+                    <span>جارٍ التحقق من توفر الإصدار...</span>
+                  </button>
+                ) : hasRelease ? (
+                  <a
+                    href={primaryApkPath}
+                    download={primaryFileName}
+                    onClick={() => {
+                      setDownloadTapped(true);
+                      setTimeout(() => setDownloadTapped(false), 3500);
+                    }}
+                    className="fajr-press inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)] px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] shadow-lg hover:brightness-105 sm:px-6 sm:py-4 sm:text-base"
+                  >
+                    {downloadTapped ? (
+                      <>
+                        <Check className="h-5 w-5 shrink-0" />
+                        <span>بدأ التحميل الآن...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-5 w-5 shrink-0" />
+                        <span>
+                          تحميل التطبيق الآن (APK)
+                          {release?.size_mb ? ` · ${release.size_mb}` : ""}
+                        </span>
+                      </>
+                    )}
+                  </a>
+                ) : (
+                  <div className="flex w-full flex-1 flex-col gap-2 sm:flex-row">
+                    <button
+                      type="button"
+                      disabled
+                      aria-disabled="true"
+                      className="inline-flex min-h-12 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-[14px] border border-[var(--ivory)]/20 bg-[var(--slate)] px-5 py-3.5 text-center text-sm font-bold text-[var(--ivory)]/75 sm:px-6 sm:py-4 sm:text-base"
+                    >
+                      <AlertTriangle className="h-5 w-5 shrink-0 text-[var(--amber)]" />
+                      <span>التنزيل غير متاح حالياً</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={retryManifest}
+                      className="fajr-press inline-flex min-h-12 items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] px-4 py-3 text-sm font-bold text-[var(--night)] hover:brightness-105"
+                    >
+                      <RefreshCw className="h-4 w-4 shrink-0" />
+                      <span>إعادة التحقق</span>
+                    </button>
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -190,13 +248,13 @@ export default function DownloadClient() {
                 <div className="min-w-0 rounded-[16px] border border-[var(--ivory)]/12 bg-[var(--night)]/82 p-3">
                   <div className="text-[11px] text-[var(--muted-dark)]">الإصدار</div>
                   <div className="tabular-nums font-display mt-0.5 truncate text-sm text-[var(--ivory)]">
-                    {loading ? "—" : release ? `v${release.version_name}` : "Release"}
+                    {loading ? "—" : release ? `v${release.version_name}` : "غير متاح"}
                   </div>
                 </div>
                 <div className="min-w-0 rounded-[16px] border border-[var(--ivory)]/12 bg-[var(--night)]/82 p-3">
                   <div className="text-[11px] text-[var(--muted-dark)]">حجم الملف</div>
                   <div className="tabular-nums font-display mt-0.5 truncate text-sm text-[var(--amber)]">
-                    {loading ? "—" : release?.size_mb || "APK"}
+                    {loading ? "—" : release?.size_mb || "غير متاح"}
                   </div>
                 </div>
                 <div className="min-w-0 rounded-[16px] border border-[var(--ivory)]/12 bg-[var(--night)]/82 p-3">
@@ -208,7 +266,7 @@ export default function DownloadClient() {
                 <div className="min-w-0 rounded-[16px] border border-[var(--ivory)]/12 bg-[var(--night)]/82 p-3">
                   <div className="text-[11px] text-[var(--muted-dark)]">آخر بناء</div>
                   <div className="mt-0.5 text-xs font-bold text-[var(--present)]">
-                    {loading ? "—" : formattedDate || "متاح الآن"}
+                    {loading ? "—" : formattedDate || (manifestMissing ? "غير متاح" : "متاح الآن")}
                   </div>
                 </div>
               </div>
@@ -373,8 +431,14 @@ export default function DownloadClient() {
             ) : (
               manifestMissing &&
               !loading && (
-                <div className="flex min-w-0 items-center rounded-[18px] bg-[var(--amber)]/35 p-4 text-xs font-bold text-[var(--night)]">
-                  جارٍ تحديث بيانات الإصدار من خادم البناء التلقائي؛ زر التحميل المباشر متاح أعلاه.
+                <div
+                  role="alert"
+                  className="flex min-w-0 items-center gap-2 rounded-[18px] bg-[var(--action-needed)] p-4 text-xs font-bold text-[var(--night)]"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    ملف الإصدار غير متاح حالياً على الخادم. يرجى المحاولة مجدداً بعد قليل أو التحقق من نشر النسخة.
+                  </span>
                 </div>
               )
             )}
@@ -444,7 +508,7 @@ export default function DownloadClient() {
               <p className="mt-2 text-xs leading-6 text-[var(--dusk)]">
                 اضغط زر «تحميل التطبيق الآن» وثبّت ملف{" "}
                 <span dir="ltr" className="font-mono font-bold text-[var(--night)]">
-                  fajr-latest.apk
+                  {primaryFileName}
                 </span>{" "}
                 مع تفعيل السماح بالتثبيت للمتصفح مرة واحدة فقط.
               </p>

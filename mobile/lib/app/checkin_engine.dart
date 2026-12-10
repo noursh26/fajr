@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../core/ai/face_geometry.dart';
@@ -9,6 +11,26 @@ import '../core/sync/offline_outbox_service.dart';
 import '../core/time/offline_clock_service.dart';
 
 enum ProbeOutcome { bluetoothOff, nearby, nobody }
+
+enum TodayCheckinStatus {
+  none,
+  savedLocally,
+  pendingApproval,
+  approved,
+  rejected,
+}
+
+class TodayCheckinState {
+  final TodayCheckinStatus status;
+  final String? rejectionReason;
+
+  const TodayCheckinState({
+    this.status = TodayCheckinStatus.none,
+    this.rejectionReason,
+  });
+
+  static const none = TodayCheckinState();
+}
 
 class AssistTarget {
   final int id;
@@ -44,11 +66,14 @@ abstract class CheckinEngine {
 
   Future<int> pendingCount();
 
-  /// Flushes the outbox whenever connectivity returns; [onSynced] gets the count.
-  void startAutoSync(void Function(int synced) onSynced);
+  /// Flushes the outbox whenever connectivity returns; [onSynced] receives server decisions.
+  void startAutoSync(void Function(OutboxSyncReport report) onSynced);
 
   /// Did this phone already record today's Fajr? (offline, per device)
   Future<bool> checkedInToday(int userId);
+
+  /// Exact locally-known status for today's Fajr (none / savedLocally / pendingApproval / approved / rejected).
+  Future<TodayCheckinState> todayCheckinState(int userId);
 
   /// Null when the live face matches the account owner, otherwise a message.
   Future<String?> validateOwnFace(FaceCapture capture);
@@ -63,6 +88,7 @@ abstract class CheckinEngine {
 class DeviceCheckinEngine implements CheckinEngine {
   static const _storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
   static const _lastDayKey = 'fajr_last_self_checkin_day';
+  static const _todayStateKey = 'fajr_today_checkin_state';
   static const _faceModelKey = 'fajr_self_face_model';
 
   final BleTokenService crypto;
@@ -73,8 +99,33 @@ class DeviceCheckinEngine implements CheckinEngine {
   DoorGpsLock? _gps;
   List<CapturedBleSighting> _sightings = const [];
   bool _usedQr = false;
+  int? _activeUserId;
 
   DeviceCheckinEngine({required this.crypto, required this.clock, required this.mesh, required this.outbox});
+
+  static Future<void> persistSyncedSelfOutcome({
+    required int userId,
+    required SyncedSelfCheckinOutcome outcome,
+  }) async {
+    final statusName = outcome.isApproved
+        ? TodayCheckinStatus.approved.name
+        : outcome.isRejected
+            ? TodayCheckinStatus.rejected.name
+            : TodayCheckinStatus.pendingApproval.name;
+    try {
+      await _storage.write(
+        key: _todayStateKey,
+        value: jsonEncode({
+          'user_id': userId,
+          'day': outcome.fajrDate,
+          'status': statusName,
+          'reason': outcome.rejectionReason,
+        }),
+      );
+    } catch (_) {
+      // Ignore secure storage error in background isolate.
+    }
+  }
 
   Future<String> _dayKey() async {
     final now = await clock.currentMonotonicUtcMs();
@@ -110,10 +161,23 @@ class DeviceCheckinEngine implements CheckinEngine {
 
   @override
   Future<void> saveSelfCheckin({required int mosqueId, required int userId, required double liveness}) async {
+    _activeUserId = userId;
     final now = await clock.currentMonotonicUtcMs();
     final day = await _dayKey();
     final gps = _gps;
     final key = 'self_${userId}_$day';
+    // Persist local pending state BEFORE enqueueing so an immediate online flush can
+    // promote it to approved/pendingApproval/rejected without getting overwritten.
+    await _storage.write(key: _lastDayKey, value: '$userId:$day');
+    await _storage.write(
+      key: _todayStateKey,
+      value: jsonEncode({
+        'user_id': userId,
+        'day': day,
+        'status': TodayCheckinStatus.savedLocally.name,
+        'reason': null,
+      }),
+    );
     await outbox.enqueueOutboxPayload(
       idempotencyKey: key,
       payload: {
@@ -131,7 +195,6 @@ class DeviceCheckinEngine implements CheckinEngine {
         'ble_sightings': _sightings.map((s) => s.toJson()).toList(),
       },
     );
-    await _storage.write(key: _lastDayKey, value: '$userId:$day');
   }
 
   @override
@@ -176,12 +239,49 @@ class DeviceCheckinEngine implements CheckinEngine {
   Future<int> pendingCount() => outbox.pendingOutboxCount();
 
   @override
-  void startAutoSync(void Function(int synced) onSynced) => outbox.startInstantConnectivitySync(onSynced: onSynced);
+  void startAutoSync(void Function(OutboxSyncReport report) onSynced) => outbox.startInstantConnectivitySync(
+        onSyncedReport: (report) async {
+          if (report.selfOutcome != null && _activeUserId != null) {
+            await persistSyncedSelfOutcome(userId: _activeUserId!, outcome: report.selfOutcome!);
+          }
+          onSynced(report);
+        },
+      );
 
   @override
   Future<bool> checkedInToday(int userId) async {
-    final v = await _storage.read(key: _lastDayKey);
-    return v == '$userId:${await _dayKey()}';
+    final state = await todayCheckinState(userId);
+    return state.status != TodayCheckinStatus.none && state.status != TodayCheckinStatus.rejected;
+  }
+
+  @override
+  Future<TodayCheckinState> todayCheckinState(int userId) async {
+    _activeUserId = userId;
+    final day = await _dayKey();
+    try {
+      final raw = await _storage.read(key: _todayStateKey);
+      if (raw != null) {
+        final j = (jsonDecode(raw) as Map).cast<String, dynamic>();
+        if ((j['user_id'] as num?)?.toInt() == userId && j['day'] == day) {
+          final statusName = j['status'] as String?;
+          final status = TodayCheckinStatus.values.firstWhere(
+            (s) => s.name == statusName,
+            orElse: () => TodayCheckinStatus.none,
+          );
+          return TodayCheckinState(
+            status: status,
+            rejectionReason: j['reason'] as String?,
+          );
+        }
+      }
+    } catch (_) {
+      // Fall through to legacy day marker.
+    }
+    final legacy = await _storage.read(key: _lastDayKey);
+    if (legacy == '$userId:$day') {
+      return const TodayCheckinState(status: TodayCheckinStatus.savedLocally);
+    }
+    return TodayCheckinState.none;
   }
 
   Future<(List<double>?, String?)> _ownFace() async =>

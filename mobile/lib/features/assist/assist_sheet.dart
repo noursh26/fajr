@@ -44,13 +44,17 @@ class _AssistSheetState extends State<AssistSheet> {
 
   Future<void> _query(String q) async {
     final s = context.services;
-    final rows = await s.checkin.searchRoster(q, excludeId: s.session.session!.userId);
+    final session = s.session.session;
+    if (session == null) return;
+    final rows = await s.checkin.searchRoster(q, excludeId: session.userId);
     if (mounted) setState(() => _results = rows);
   }
 
   Future<void> _save({FaceCapture? face, String? pin}) async {
     final s = context.services;
-    final session = s.session.session!;
+    final session = s.session.session;
+    final target = _selected;
+    if (session == null || target == null) return;
     setState(() {
       _saving = true;
       _error = null;
@@ -60,7 +64,7 @@ class _AssistSheetState extends State<AssistSheet> {
         mosqueId: session.mosqueId,
         recorderId: session.userId,
         asSupervisor: session.isSupervisor,
-        target: _selected!,
+        target: target,
         pin: pin,
         face: face,
       );

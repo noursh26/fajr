@@ -316,10 +316,18 @@ export const fajrApi = {
       { method: "PUT", body: JSON.stringify({ rules, daily_points_cap: dailyCap, recalculate }) }
     ),
 
-  previewPointRules: (token: string, campaignId: number, rules: PointRuleItem[], dailyCap: number | null, pattern?: string) =>
+  previewPointRules: (
+    token: string,
+    campaignId: number,
+    rules: PointRuleItem[],
+    dailyCap: number | null,
+    pattern?: string,
+    signal?: AbortSignal
+  ) =>
     request<PointsPreview>(`/admin/campaigns/${campaignId}/point-rules/preview`, token, {
       method: "POST",
       body: JSON.stringify({ rules, daily_points_cap: dailyCap, pattern: pattern || null }),
+      signal,
     }),
 
   recalculatePoints: (token: string, campaignId: number) =>
@@ -373,13 +381,17 @@ export const fajrApi = {
       body: JSON.stringify(payload),
     }),
 
-  getUsers: (token: string, params?: { search?: string; role?: string; mosque_id?: string }) => {
+  getUsers: (
+    token: string,
+    params?: { search?: string; role?: string; mosque_id?: string },
+    signal?: AbortSignal
+  ) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
     if (params?.role) qs.set("role", params.role);
     if (params?.mosque_id) qs.set("mosque_id", params.mosque_id);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<{ users: UserItem[] }>(`/admin/users${suffix}`, token);
+    return request<{ users: UserItem[] }>(`/admin/users${suffix}`, token, { signal });
   },
 
   createUser: (

@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'app/app.dart';
@@ -21,8 +24,20 @@ void fajrBackgroundDispatcher() {
   WidgetsFlutterBinding.ensureInitialized();
   Workmanager().executeTask((task, inputData) async {
     try {
+      const storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+      final rawSession = await storage.read(key: 'fajr_session_json');
+      if (rawSession == null || rawSession.isEmpty) return true;
+      final parsed = (jsonDecode(rawSession) as Map).cast<String, dynamic>();
+      final token = parsed['token'] as String?;
+      final userId = (parsed['user_id'] as num?)?.toInt();
+      if (token == null || token.isEmpty) return true;
+
       final outbox = OfflineOutboxService(apiBaseUrl: _apiUrl, crypto: BleTokenService());
-      await outbox.flushOutboxNow();
+      outbox.setAuthToken(token);
+      final report = await outbox.flushOutboxDetailed();
+      if (report.selfOutcome != null && userId != null) {
+        await DeviceCheckinEngine.persistSyncedSelfOutcome(userId: userId, outcome: report.selfOutcome!);
+      }
       return true;
     } catch (_) {
       return false;

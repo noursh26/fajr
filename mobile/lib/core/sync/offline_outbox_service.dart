@@ -8,6 +8,50 @@ import 'package:sqflite/sqflite.dart';
 
 import '../crypto/ble_token_service.dart';
 
+class SyncedSelfCheckinOutcome {
+  final String fajrDate;
+  final String status;
+  final String? rejectionReason;
+  final int pointsAwarded;
+
+  const SyncedSelfCheckinOutcome({
+    required this.fajrDate,
+    required this.status,
+    this.rejectionReason,
+    this.pointsAwarded = 0,
+  });
+
+  bool get isApproved => status == 'approved';
+  bool get isRejected => status == 'rejected' || status == 'disputed';
+  bool get isPending => !isApproved && !isRejected;
+}
+
+class SyncedAssistedOutcome {
+  final int studentId;
+  final String status;
+  final String? reason;
+
+  const SyncedAssistedOutcome({
+    required this.studentId,
+    required this.status,
+    this.reason,
+  });
+
+  bool get isRejected => status == 'rejected';
+}
+
+class OutboxSyncReport {
+  final int syncedRecords;
+  final SyncedSelfCheckinOutcome? selfOutcome;
+  final List<SyncedAssistedOutcome> assistedOutcomes;
+
+  const OutboxSyncReport({
+    this.syncedRecords = 0,
+    this.selfOutcome,
+    this.assistedOutcomes = const [],
+  });
+}
+
 class OfflineRosterStudent {
   final int id;
   final String name;
@@ -45,26 +89,117 @@ class OfflineOutboxService {
 
   Database? _db;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
+  void Function(OutboxSyncReport report)? _onSyncedReport;
   bool _isSyncing = false;
 
   OfflineOutboxService({
     required String apiBaseUrl,
     required BleTokenService crypto,
+    Dio? dio,
   })  : _crypto = crypto,
-        _dio = Dio(
-          BaseOptions(
-            baseUrl: apiBaseUrl,
-            connectTimeout: const Duration(seconds: 10),
-            receiveTimeout: const Duration(seconds: 15),
-            headers: const {
-              'Accept': 'application/json',
-              'Content-Type': 'application/json',
-            },
-          ),
-        );
+        _dio = dio ??
+            Dio(
+              BaseOptions(
+                baseUrl: apiBaseUrl,
+                connectTimeout: const Duration(seconds: 10),
+                receiveTimeout: const Duration(seconds: 15),
+                headers: const {
+                  'Accept': 'application/json',
+                  'Content-Type': 'application/json',
+                },
+              ),
+            );
+
+  bool get hasAuthToken {
+    final auth = _dio.options.headers['Authorization'];
+    return auth is String && auth.trim().isNotEmpty;
+  }
 
   void setAuthToken(String token) {
     _dio.options.headers['Authorization'] = 'Bearer $token';
+  }
+
+  void clearAuthToken() {
+    _dio.options.headers.remove('Authorization');
+    _connSub?.cancel();
+    _connSub = null;
+    _onSyncedReport = null;
+  }
+
+  static bool isOnline(List<ConnectivityResult> results) =>
+      results.any((r) => r != ConnectivityResult.none);
+
+  static bool isPermanentSyncRejection(int? statusCode) =>
+      statusCode == 409 || statusCode == 422;
+
+  static String describeRejectionReason(String? reason) {
+    switch (reason) {
+      case 'outside_30min_fajr_window':
+        return 'تم التسجيل خارج نافذة صلاة الفجر المسموحة.';
+      case 'outside_mosque_geofence':
+        return 'موقعك لم يكن داخل نطاق المسجد وقت التسجيل.';
+      case 'mock_location_detected':
+        return 'تم رصد تطبيق موقع وهمي على الجهاز.';
+      case 'offline_clock_tampering':
+        return 'تم رصد اختلاف غير طبيعي في ساعة الجهاز.';
+      case 'failed_face_liveness':
+        return 'لم يكتمل التحقق الحي من الوجه.';
+      case 'failed_peer_face_liveness':
+        return 'لم يكتمل التحقق الحي من وجه الصديق.';
+      case 'face_swap_self_substitution':
+        return 'الوجه المسجّل يطابق صاحب الهاتف وليس الصديق.';
+      case 'face_swap_same_day_reuse':
+        return 'تم استخدام نفس الوجه لطالب آخر اليوم.';
+      default:
+        if (reason != null && reason.trim().isNotEmpty && !reason.contains('_')) {
+          return reason.trim();
+        }
+        return 'لم يُعتمد التسجيل من الخادم — راجع مشرف المسجد.';
+    }
+  }
+
+  static OutboxSyncReport parseSyncResponse(dynamic body, {int syncedRecords = 1}) {
+    if (body is! Map) {
+      return OutboxSyncReport(syncedRecords: syncedRecords);
+    }
+    SyncedSelfCheckinOutcome? selfOutcome;
+    final rawSelf = body['self_checkin'];
+    if (rawSelf is Map) {
+      final status = (rawSelf['status'] as String?) ?? 'pending_review';
+      final fajrDate = (rawSelf['fajr_date'] as String?) ??
+          DateTime.now().toUtc().toIso8601String().substring(0, 10);
+      final reason = rawSelf['rejection_reason'] as String?;
+      final pts = (rawSelf['points_awarded'] as num?)?.toInt() ?? 0;
+      selfOutcome = SyncedSelfCheckinOutcome(
+        fajrDate: fajrDate,
+        status: status,
+        rejectionReason: reason,
+        pointsAwarded: pts,
+      );
+    }
+
+    final assisted = <SyncedAssistedOutcome>[];
+    final rawAssisted = body['assisted_checkins'];
+    if (rawAssisted is List) {
+      for (final item in rawAssisted) {
+        if (item is Map) {
+          final studentId = (item['student_id'] as num?)?.toInt();
+          if (studentId != null) {
+            assisted.add(SyncedAssistedOutcome(
+              studentId: studentId,
+              status: (item['status'] as String?) ?? 'pending_review',
+              reason: (item['reason'] as String?) ?? (item['rejection_reason'] as String?),
+            ));
+          }
+        }
+      }
+    }
+
+    return OutboxSyncReport(
+      syncedRecords: syncedRecords,
+      selfOutcome: selfOutcome,
+      assistedOutcomes: assisted,
+    );
   }
 
   Future<Database> _getDb() async {
@@ -98,15 +233,21 @@ class OfflineOutboxService {
   }
 
   /// Starts instant automatic sync whenever the device reconnects to Wi-Fi or cellular data.
-  void startInstantConnectivitySync({void Function(int syncedCount)? onSynced}) {
+  void startInstantConnectivitySync({
+    void Function(int syncedCount)? onSynced,
+    void Function(OutboxSyncReport report)? onSyncedReport,
+  }) {
+    _onSyncedReport = (report) {
+      if (onSyncedReport != null) {
+        onSyncedReport(report);
+      } else if (onSynced != null && report.syncedRecords > 0) {
+        onSynced(report.syncedRecords);
+      }
+    };
     _connSub?.cancel();
     _connSub = Connectivity().onConnectivityChanged.listen((results) async {
-      final online = !results.contains(ConnectivityResult.none);
-      if (online) {
-        final count = await flushOutboxNow();
-        if (count > 0 && onSynced != null) {
-          onSynced(count);
-        }
+      if (isOnline(results)) {
+        await flushOutboxDetailed();
       }
     });
   }
@@ -159,9 +300,13 @@ class OfflineOutboxService {
     );
 
     // Attempt immediate flush if internet happens to be available right now!
-    final conn = await Connectivity().checkConnectivity();
-    if (!conn.contains(ConnectivityResult.none)) {
-      unawaited(flushOutboxNow());
+    try {
+      final conn = await Connectivity().checkConnectivity();
+      if (isOnline(conn)) {
+        unawaited(flushOutboxDetailed());
+      }
+    } catch (_) {
+      // Connectivity check failed — record remains safely queued in SQLite outbox.
     }
   }
 
@@ -171,11 +316,14 @@ class OfflineOutboxService {
     return Sqflite.firstIntValue(res) ?? 0;
   }
 
-  /// Flushes every queued offline record to Laravel's `POST /api/v1/sync/outbox` with Ed25519 signature.
-  Future<int> flushOutboxNow() async {
-    if (_isSyncing) return 0;
+  /// Flushes every queued offline record and returns the parsed server decisions
+  /// (approved / pending quorum / rejected + reason) for each check-in.
+  Future<OutboxSyncReport> flushOutboxDetailed() async {
+    if (_isSyncing || !hasAuthToken) return const OutboxSyncReport();
     _isSyncing = true;
     int synced = 0;
+    SyncedSelfCheckinOutcome? latestSelf;
+    final allAssisted = <SyncedAssistedOutcome>[];
 
     try {
       final db = await _getDb();
@@ -183,35 +331,77 @@ class OfflineOutboxService {
 
       for (final row in rows) {
         final rawPayload = row['payload_json'] as String;
-        final map = jsonDecode(rawPayload) as Map<String, dynamic>;
-        final sigB64 = await _crypto.signPayloadBase64(rawPayload);
+        Map<String, dynamic> map;
+        try {
+          map = (jsonDecode(rawPayload) as Map).cast<String, dynamic>();
+        } catch (_) {
+          // Corrupted local row: drop it so it never wedges the queue.
+          await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+          continue;
+        }
 
+        final sigB64 = await _crypto.signPayloadBase64(rawPayload);
         map['sig_alg'] = 'ed25519';
         map['payload_signature_ed25519'] = sigB64;
 
-        final response = await _dio.post(
-          '/sync/outbox',
-          data: map,
-          options: Options(headers: {'X-Signed-Payload': rawPayload}),
-        );
+        try {
+          final response = await _dio.post(
+            '/sync/outbox',
+            data: map,
+            options: Options(headers: {'X-Signed-Payload': rawPayload}),
+          );
 
-        if (response.statusCode != null &&
-            response.statusCode! >= 200 &&
-            response.statusCode! < 300) {
-          await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
-          synced++;
+          if (response.statusCode != null &&
+              response.statusCode! >= 200 &&
+              response.statusCode! < 300) {
+            await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+            synced++;
+            final parsed = parseSyncResponse(response.data, syncedRecords: 1);
+            if (parsed.selfOutcome != null) latestSelf = parsed.selfOutcome;
+            allAssisted.addAll(parsed.assistedOutcomes);
+          }
+        } on DioException catch (e) {
+          final code = e.response?.statusCode;
+          if (isPermanentSyncRejection(code)) {
+            await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+            if (map['self_checkin'] is Map) {
+              final body = e.response?.data;
+              final msg = body is Map ? body['message'] as String? : null;
+              latestSelf = SyncedSelfCheckinOutcome(
+                fajrDate: DateTime.now().toUtc().toIso8601String().substring(0, 10),
+                status: 'rejected',
+                rejectionReason: msg,
+              );
+            }
+            continue;
+          }
+          // Transient error (offline, timeout, 401, 5xx) — stop and retry later.
+          break;
         }
       }
     } catch (_) {
-      // Offline or transient network error — records remain safely in SQLite outbox.
+      // Offline or SQLite error — records remain safely queued.
     } finally {
       _isSyncing = false;
     }
 
-    return synced;
+    final report = OutboxSyncReport(
+      syncedRecords: synced,
+      selfOutcome: latestSelf,
+      assistedOutcomes: allAssisted,
+    );
+    if ((report.syncedRecords > 0 || report.selfOutcome != null) && _onSyncedReport != null) {
+      _onSyncedReport!(report);
+    }
+    return report;
   }
+
+  /// Flushes every queued offline record to Laravel's `POST /api/v1/sync/outbox` with Ed25519 signature.
+  Future<int> flushOutboxNow() async => (await flushOutboxDetailed()).syncedRecords;
 
   void dispose() {
     _connSub?.cancel();
+    _connSub = null;
+    _onSyncedReport = null;
   }
 }
