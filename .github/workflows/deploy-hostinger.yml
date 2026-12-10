@@ -1,0 +1,248 @@
+name: Deploy Production (Hostinger)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostinger-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  test-backend:
+    name: Verify Laravel 13 Backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mbstring, pdo_sqlite, sodium, intl, bcmath
+          coverage: none
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Prepare test environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate --ansi
+          mkdir -p database
+          touch database/database.sqlite
+
+      - name: Run PHPUnit test suite
+        run: php artisan test --colors=always
+
+  build-admin:
+    name: Build Static Next.js 16 Admin
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Export static bundle for same-origin /api/v1
+        env:
+          NEXT_STATIC_EXPORT: "true"
+          NEXT_PUBLIC_API_BASE_URL: "/api/v1"
+        run: npm run build
+
+      - name: Guard against localhost leakage in static bundle
+        run: |
+          if grep -rn "127\.0\.0\.1:8000" out/_next/static/chunks/ ; then
+            echo "ERROR: Localhost API URL leaked into production static bundle!"
+            exit 1
+          fi
+          grep -rq "/api/v1" out/_next/static/chunks/ || { echo "ERROR: Missing /api/v1 in static bundle!"; exit 1; }
+          test -f out/index.html
+          test -f out/privacy/index.html
+
+      - name: Package static admin artifact
+        run: tar -czf ../admin-dist.tar.gz -C out .
+
+      - name: Upload static admin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-static-dist
+          path: admin-dist.tar.gz
+          retention-days: 1
+
+  deploy-production:
+    name: Atomic Deploy to Hostinger
+    runs-on: ubuntu-latest
+    needs: [test-backend, build-admin]
+    if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.repository == 'noursh26/fajr'
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    steps:
+      - name: Download verified static admin artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: admin-static-dist
+          path: .
+
+      - name: Configure hardened SSH client (pinned known_hosts)
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.HOSTINGER_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload static admin archive over SCP
+        env:
+          SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
+          SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
+          SSH_USER: ${{ secrets.HOSTINGER_SSH_USER }}
+          APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp'"
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
+
+      - name: Deploy backend + atomic static frontend swap
+        env:
+          SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
+          SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
+          SSH_USER: ${{ secrets.HOSTINGER_SSH_USER }}
+          APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
+          PUBLIC_HTML_DIR: ${{ secrets.HOSTINGER_PUBLIC_HTML_DIR }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            "${SSH_USER}@${SSH_HOST}" \
+            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' bash -s" <<'REMOTE_EOF'
+          set -euo pipefail
+
+          exec 9>"/tmp/fajr-deploy.lock"
+          flock -w 180 9
+
+          if [ -x /opt/alt/php84/usr/bin/php ]; then
+            PHP_BIN=/opt/alt/php84/usr/bin/php
+          elif [ -x /opt/alt/php85/usr/bin/php ]; then
+            PHP_BIN=/opt/alt/php85/usr/bin/php
+          else
+            PHP_BIN="$(command -v php)"
+          fi
+          COMPOSER_BIN="$(command -v composer || echo /usr/local/bin/composer)"
+
+          echo "[deploy] Syncing repository to verified commit ${DEPLOY_SHA}..."
+          cd "$APP_DIR"
+          git fetch --depth 1 origin "$DEPLOY_SHA"
+          git reset --hard FETCH_HEAD
+
+          echo "[deploy] Updating Laravel 13 backend with PHP $($PHP_BIN -r 'echo PHP_VERSION;')..."
+          cd "$APP_DIR/backend"
+          test -f .env || { echo "[deploy] ERROR: missing production .env" >&2; exit 1; }
+          chmod 600 .env
+          mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
+          chmod -R 775 storage bootstrap/cache
+
+          COMPOSER_MEMORY_LIMIT=-1 \
+          COMPOSER_MAX_PARALLEL_PROCESSES=1 \
+          COMPOSER_MAX_PARALLEL_HTTP=2 \
+          "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+
+          "$PHP_BIN" artisan config:clear
+          "$PHP_BIN" artisan route:clear
+          "$PHP_BIN" artisan migrate --force
+          "$PHP_BIN" artisan optimize:clear
+          "$PHP_BIN" artisan config:cache
+          "$PHP_BIN" artisan route:cache
+          "$PHP_BIN" artisan event:cache
+
+          echo "[deploy] Verifying ML-DSA-65 + SHA3-256 audit chain integrity..."
+          AUDIT_JSON=$("$PHP_BIN" artisan tinker --execute='echo json_encode(app(\App\Services\PostQuantumAuditService::class)->verifyChain());')
+          echo "[deploy] Audit result: $AUDIT_JSON"
+          echo "$AUDIT_JSON" | grep -q '"valid":true' || { echo "[deploy] ERROR: PQC audit chain verification failed!" >&2; exit 1; }
+
+          echo "[deploy] Staging and publishing static Next.js Admin + LiteSpeed API bridge..."
+          STAGE_DIR="$APP_DIR/.deploy-tmp/stage-${DEPLOY_SHA}"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          tar -xzf "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" -C "$STAGE_DIR"
+          cp "$APP_DIR/infra/hostinger/laravel-api.php" "$STAGE_DIR/laravel-api.php"
+          cp "$APP_DIR/infra/hostinger/public_html.htaccess" "$STAGE_DIR/.htaccess"
+
+          test -f "$STAGE_DIR/index.html"
+          test -f "$STAGE_DIR/privacy/index.html"
+          test -f "$STAGE_DIR/laravel-api.php"
+          test -f "$STAGE_DIR/.htaccess"
+
+          if command -v rsync >/dev/null 2>&1; then
+            rsync -a --delete "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
+          else
+            find "$PUBLIC_HTML_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+            cp -a "$STAGE_DIR/." "$PUBLIC_HTML_DIR/"
+          fi
+
+          rm -rf "$STAGE_DIR" "$APP_DIR/.deploy-tmp/admin-dist.tar.gz"
+          echo "[deploy] Remote deploy completed cleanly for ${DEPLOY_SHA}."
+          REMOTE_EOF
+
+      - name: Post-deploy live HTTPS smoke check
+        env:
+          HEALTH_URL: ${{ secrets.HOSTINGER_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          BASE_URL="${HEALTH_URL%/api/v1/health}"
+
+          for attempt in 1 2 3 4 5; do
+            BODY=$(curl -fsS --max-time 15 "$HEALTH_URL" || true)
+            if echo "$BODY" | grep -q '"status":"ok"' && echo "$BODY" | grep -q 'ML-DSA-65 + SHA3-256'; then
+              echo "Health check passed on attempt ${attempt}: $BODY"
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "ERROR: Production health check failed after 5 attempts! Last body: $BODY" >&2
+              exit 1
+            fi
+            sleep 3
+          done
+
+          ROOT_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/")
+          PRIVACY_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/privacy/")
+          echo "Admin root HTTP ${ROOT_CODE}, Privacy page HTTP ${PRIVACY_CODE}"
+          test "$ROOT_CODE" -eq 200
+          test "$PRIVACY_CODE" -eq 200
+
+          {
+            echo "## Production Deployment Succeeded"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **API Health:** \`200 OK\` (\`ML-DSA-65 + SHA3-256\` verified)"
+            echo "- **Admin UI (\`/\`):** \`HTTP ${ROOT_CODE}\`"
+            echo "- **Privacy Policy (\`/privacy/\`):** \`HTTP ${PRIVACY_CODE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Shred ephemeral SSH key
+        if: always()
+        run: rm -rf ~/.ssh/id_deploy ~/.ssh/known_hosts

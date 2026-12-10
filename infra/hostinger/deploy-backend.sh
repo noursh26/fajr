@@ -47,11 +47,15 @@ COMPOSER_MAX_PARALLEL_PROCESSES=1 \
 COMPOSER_MAX_PARALLEL_HTTP=2 \
 "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
 
-echo "[fajr-deploy] Clearing stale caches..."
-"$PHP_BIN" artisan optimize:clear
+echo "[fajr-deploy] Clearing config/route caches before migration..."
+"$PHP_BIN" artisan config:clear
+"$PHP_BIN" artisan route:clear
 
 echo "[fajr-deploy] Running database migrations..."
 "$PHP_BIN" artisan migrate --force
+
+echo "[fajr-deploy] Refreshing application caches..."
+"$PHP_BIN" artisan optimize:clear
 
 echo "[fajr-deploy] Caching production config, routes, and events..."
 "$PHP_BIN" artisan config:cache
