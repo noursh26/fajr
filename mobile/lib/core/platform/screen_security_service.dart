@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 class ScreenSecurityService {
   static const _screenChannel = MethodChannel('app.fajr/screen_security');
   static const _clockChannel = MethodChannel('app.fajr/monotonic_clock');
+  static const _bleChannel = MethodChannel('app.fajr/ble_mesh');
 
   static Future<void> enableScreenshotProtection() async {
     try {
@@ -19,6 +20,17 @@ class ScreenSecurityService {
     try {
       await _screenChannel.invokeMethod('disableSecure');
     } catch (_) {}
+  }
+
+  /// Checks Android's `LocationManager` natively without triggering Play Services dialogs.
+  /// Returns true on non-Android platforms or if the bridge is unavailable.
+  static Future<bool> isLocationServiceEnabled() async {
+    try {
+      final enabled = await _bleChannel.invokeMethod<bool>('isLocationEnabled');
+      return enabled ?? true;
+    } catch (_) {
+      return true;
+    }
   }
 
   /// Returns hardware `(elapsedRealtimeMs, bootCount)` on Android, or null on unsupported platforms.

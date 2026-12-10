@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -107,30 +108,68 @@ class OfflineClockService {
     return DateTime.now().toUtc().millisecondsSinceEpoch;
   }
 
-  /// Captures offline GNSS coordinates + GNSS Satellite Atomic UTC + Mock Location flag.
-  Future<DoorGpsLock> captureDoorGpsPreLock() async {
-    LocationPermission perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) {
-      perm = await Geolocator.requestPermission();
+  /// Requests location permission sequentially (never concurrently with BLE prompts).
+  /// Returns true when foreground location access is granted.
+  Future<bool> ensureLocationPermission() async {
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      return perm == LocationPermission.whileInUse || perm == LocationPermission.always;
+    } catch (_) {
+      return false;
     }
+  }
 
-    final pos = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 8),
-      ),
-    );
+  /// Captures offline GNSS coordinates + GNSS Satellite Atomic UTC + Mock Location flag.
+  /// Returns null cleanly if permission or location services are unavailable so BLE
+  /// verification is never aborted or crashed.
+  Future<DoorGpsLock?> captureDoorGpsPreLock({
+    bool requestPermission = false,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied && requestPermission) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm != LocationPermission.whileInUse && perm != LocationPermission.always) {
+        return null;
+      }
 
-    final monoMs = await currentMonotonicUtcMs();
-    final gpsMs = pos.timestamp.toUtc().millisecondsSinceEpoch;
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          !await ScreenSecurityService.isLocationServiceEnabled()) {
+        return null;
+      }
 
-    return DoorGpsLock(
-      latitude: pos.latitude,
-      longitude: pos.longitude,
-      gpsSatelliteUtcMs: gpsMs,
-      monotonicUtcMs: monoMs,
-      isMockLocation: pos.isMocked,
-    );
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: timeout,
+          ),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos == null) return null;
+
+      final monoMs = await currentMonotonicUtcMs();
+      final gpsMs = pos.timestamp.toUtc().millisecondsSinceEpoch;
+
+      return DoorGpsLock(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        gpsSatelliteUtcMs: gpsMs,
+        monotonicUtcMs: monoMs,
+        isMockLocation: pos.isMocked,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Strictly verifies whether we are inside `[Adhan, Adhan + 30 minutes]`.

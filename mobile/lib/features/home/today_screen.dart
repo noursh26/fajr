@@ -288,7 +288,7 @@ class _TodayScreenState extends State<TodayScreen> {
           icon: Icons.bluetooth_disabled_rounded,
           color: p.warning,
           title: 'شغّل البلوتوث',
-          message: 'نستخدم البلوتوث لنتأكد أنك في المسجد. فعّله من الإعدادات السريعة ثم حاول مجدداً.',
+          message: 'نستخدم البلوتوث للتحقق من وجودك في المسجد. فعّل البلوتوث واسمح بإذن الأجهزة القريبة ثم حاول مجدداً.',
           action: 'حاول مجدداً',
           onAction: _startCheckin,
           secondary: 'أكمل بمسح رمز QR',

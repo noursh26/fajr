@@ -85,17 +85,20 @@ class DeviceCheckinEngine implements CheckinEngine {
   Future<ProbeOutcome> probe({required int mosqueId, required int userId}) async {
     _usedQr = false;
     if (!await mesh.ensureBluetoothEnabled()) return ProbeOutcome.bluetoothOff;
-    try {
-      final now = await clock.currentMonotonicUtcMs();
-      final results = await Future.wait([
-        clock.captureDoorGpsPreLock(),
-        mesh.runMutualMeshSweep(mosqueId: mosqueId, userId: userId, currentUtcMs: now),
-      ]);
-      _gps = results[0] as DoorGpsLock;
-      _sightings = results[1] as List<CapturedBleSighting>;
-    } catch (_) {
-      _sightings = const [];
-    }
+
+    // Request location permission sequentially after BLE permissions settle:
+    // overlapping Android permission dialogs cancel one another and trigger an
+    // ArrayIndexOutOfBoundsException inside Geolocator's PermissionManager.
+    await clock.ensureLocationPermission();
+
+    final now = await clock.currentMonotonicUtcMs();
+    final gpsFuture = clock.captureDoorGpsPreLock().catchError((_) => null);
+    final bleFuture = mesh
+        .runMutualMeshSweep(mosqueId: mosqueId, userId: userId, currentUtcMs: now)
+        .catchError((_) => <CapturedBleSighting>[]);
+
+    _gps = await gpsFuture;
+    _sightings = await bleFuture;
     return _sightings.isEmpty ? ProbeOutcome.nobody : ProbeOutcome.nearby;
   }
 
