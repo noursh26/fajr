@@ -225,6 +225,8 @@ jobs:
         run: |
           set -euo pipefail
           flutter create . --platforms=android --org app.fajr --no-overwrite
+          # `flutter create` re-adds its counter-app test template; the app has its own suite.
+          rm -f test/widget_test.dart
           python3 tool/configure_android_release.py
 
           printf '%s' "$KEYSTORE_B64" | base64 -d > android/app/fajr-release.jks

@@ -165,6 +165,8 @@ jobs:
       - name: Configure Android, analyze, test & build Debug APK
         run: |
           flutter create . --platforms=android --org app.fajr --no-overwrite
+          # `flutter create` re-adds its counter-app test template; the app has its own suite.
+          rm -f test/widget_test.dart
           python3 tool/configure_android_release.py
           flutter pub get
           flutter analyze --no-fatal-infos
