@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Points\PointsLedgerService;
+
 use App\Http\Controllers\Controller;
 use App\Models\Campaign;
 use App\Models\Checkin;
@@ -149,6 +151,10 @@ class SupervisorController extends Controller
 
         if ($event->checkin) {
             $event->checkin->update(['status' => Checkin::STATUS_DISPUTED]);
+            // A disputed attendance no longer earns points until the admin resolves it.
+            if ($event->checkin->student && $event->checkin->campaign) {
+                app(PointsLedgerService::class)->recalculateStudent($event->checkin->student, $event->checkin->campaign);
+            }
         }
 
         $this->audit->record(

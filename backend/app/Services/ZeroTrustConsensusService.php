@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Domain\Points\PointsLedgerService;
+
 use App\Models\BleSighting;
 use App\Models\Campaign;
 use App\Models\Checkin;
@@ -27,6 +29,7 @@ class ZeroTrustConsensusService
         private readonly CryptoEnvelopeService $crypto,
         private readonly PostQuantumAuditService $audit,
         private readonly PushNotificationService $push,
+        private readonly PointsLedgerService $points,
     ) {}
 
     /**
@@ -412,56 +415,16 @@ class ZeroTrustConsensusService
             return;
         }
 
-        $points = (int) $campaign->points_base + ($checkin->is_early ? (int) $campaign->points_early : 0);
         $checkin->status = Checkin::STATUS_APPROVED;
-        $checkin->points_awarded = $points;
         $checkin->save();
 
-        // Update StreakState (PostgreSQL/DB single source of truth)
-        $streak = StreakState::firstOrCreate(
-            ['student_id' => $checkin->student_id, 'campaign_id' => $campaign->id],
-            [
-                'current_streak' => 0,
-                'longest_streak' => 0,
-                'total_points' => 0,
-                'early_count' => 0,
-                'approved_days' => 0,
-                'freezes_used_month' => 0,
-            ]
-        );
-
+        // Configurable rules engine: rebuilds this student's points + streak from facts
+        // (base, early bonus, streak bonuses, escalating rewards, daily cap, manual adjustments).
+        if ($checkin->student) {
+            $this->points->recalculateStudent($checkin->student, $campaign);
+            $checkin->refresh();
+        }
         $fajrCarbon = CarbonImmutable::parse($checkin->fajr_date);
-        $lastDate = $streak->last_approved_date ? CarbonImmutable::parse($streak->last_approved_date) : null;
-
-        if ($lastDate === null || $fajrCarbon->isAfter($lastDate)) {
-            if ($lastDate !== null && $lastDate->diffInDays($fajrCarbon) === 1) {
-                $streak->current_streak += 1;
-            } elseif ($lastDate !== null && $lastDate->diffInDays($fajrCarbon) > 1) {
-                $missedDays = (int) $lastDate->diffInDays($fajrCarbon) - 1;
-                $frozenCount = \App\Models\StreakFreeze::query()
-                    ->where('student_id', $checkin->student_id)
-                    ->where('campaign_id', $campaign->id)
-                    ->where('status', 'approved')
-                    ->whereDate('fajr_date', '>', $lastDate->toDateString())
-                    ->whereDate('fajr_date', '<', $fajrCarbon->toDateString())
-                    ->count();
-
-                $streak->current_streak = ($frozenCount >= $missedDays)
-                    ? ($streak->current_streak + 1)
-                    : 1;
-            } else {
-                $streak->current_streak = 1;
-            }
-            $streak->longest_streak = max($streak->longest_streak, $streak->current_streak);
-            $streak->last_approved_date = $fajrCarbon->toDateString();
-        }
-
-        $streak->approved_days += 1;
-        $streak->total_points += $points;
-        if ($checkin->is_early) {
-            $streak->early_count += 1;
-        }
-        $streak->save();
 
         // Gradual Diversity-Gated EigenTrust Growth (0.10 -> 0.95)
         if ($growTrust && $checkin->student && ! $checkin->student->is_absolute_trusted) {

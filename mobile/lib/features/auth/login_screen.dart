@@ -1,408 +1,213 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../core/auth/auth_session_service.dart';
-import '../../core/crypto/ble_token_service.dart';
-import '../../core/theme/fajr_brand_theme.dart';
-import '../checkin/live_face_camera_screen.dart';
-import 'register_screen.dart';
+import '../../app/app_scope.dart';
+import '../../core/api/models.dart';
+import '../../design/components.dart';
+import '../../design/motion.dart';
+import '../../design/tokens.dart';
+import '../../design/visuals.dart';
+import '../face/face_scan_screen.dart';
 
-/// Brand-Kit Architectural Dawn Login Screen (`mobile-fajr-sanctuary.jpg` + `lockup-light.png`).
-/// Works with Username / Short Code + PIN — plus guided Self-Registration with Unique Live Face Check!
+enum _LoginStage { identify, pin }
+
+/// Sign in in two short steps: who you are (username, or your face), then your PIN.
 class LoginScreen extends StatefulWidget {
-  final AuthSessionService authService;
-  final BleTokenService crypto;
-  final void Function(UserSession session) onLoggedIn;
-
-  const LoginScreen({
-    super.key,
-    required this.authService,
-    required this.crypto,
-    required this.onLoggedIn,
-  });
+  const LoginScreen({super.key});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _identifierCtrl = TextEditingController();
-  final _pinCtrl = TextEditingController();
-  bool _loading = false;
+  final _username = TextEditingController();
+  _LoginStage _stage = _LoginStage.identify;
+  FaceCapture? _face;
+  String _pin = '';
   String? _error;
-
-  Future<void> _submit() async {
-    HapticFeedback.mediumImpact();
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-
-    try {
-      final platform = Platform.isIOS ? 'ios' : 'android';
-      final session = await widget.authService.loginWithPin(
-        identifier: _identifierCtrl.text,
-        pin: _pinCtrl.text,
-        platform: platform,
-      );
-      HapticFeedback.heavyImpact();
-      widget.onLoggedIn(session);
-    } catch (_) {
-      HapticFeedback.vibrate();
-      setState(() {
-        _error =
-            'تأكد من اسم المستخدم أو الكود ورمز الـ PIN واتصالك بالإنترنت لأول مرة.';
-      });
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _submitFaceLogin() async {
-    final pin = _pinCtrl.text.trim();
-    if (pin.length < 4 || pin.length > 6 || int.tryParse(pin) == null) {
-      HapticFeedback.vibrate();
-      setState(() {
-        _error = 'أدخل رمز PIN الخاص بك (4–6 أرقام) أولاً ثم اضغط الدخول بالوجه.';
-      });
-      return;
-    }
-
-    HapticFeedback.mediumImpact();
-    setState(() => _error = null);
-
-    final outcome = await Navigator.of(context).push<FaceCaptureOutcome>(
-      MaterialPageRoute(
-        builder: (_) => LiveFaceCameraScreen(
-          crypto: widget.crypto,
-          promptTitle: 'الدخول السريع ببصمة الوجه الفريدة',
-          isSelfCheck: false,
-        ),
-      ),
-    );
-    if (outcome == null || !mounted) return;
-
-    setState(() => _loading = true);
-    try {
-      final platform = Platform.isIOS ? 'ios' : 'android';
-      final session = await widget.authService.loginWithUniqueFace(
-        faceEmbedding: outcome.embedding,
-        livenessScore: outcome.livenessScore,
-        pin: pin,
-        platform: platform,
-      );
-      HapticFeedback.heavyImpact();
-      widget.onLoggedIn(session);
-    } on RegistrationException catch (e) {
-      HapticFeedback.vibrate();
-      if (mounted) setState(() => _error = e.message);
-    } catch (_) {
-      HapticFeedback.vibrate();
-      if (mounted) {
-        setState(() => _error = 'تعذّر تسجيل الدخول بالوجه — حاول مجدداً.');
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
+  int _shake = 0;
+  bool _busy = false;
 
   @override
   void dispose() {
-    _identifierCtrl.dispose();
-    _pinCtrl.dispose();
+    _username.dispose();
     super.dispose();
+  }
+
+  void _toPin() {
+    if (_username.text.trim().length < 3) {
+      setState(() => _error = 'اكتب اسم المستخدم كما وصلك عند إنشاء الحساب');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _error = null;
+      _face = null;
+      _stage = _LoginStage.pin;
+    });
+  }
+
+  Future<void> _useFace() async {
+    final capture = await context.services.scanFace(context, mode: FaceScanMode.verify, title: 'الدخول بالوجه');
+    if (capture == null || !mounted) return;
+    setState(() {
+      _face = capture;
+      _error = null;
+      _stage = _LoginStage.pin;
+    });
+  }
+
+  Future<void> _submit(String pin) async {
+    final services = context.services;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final session = _face != null
+          ? await services.backend.loginWithFace(face: _face!, pin: pin)
+          : await services.backend.loginWithPin(identifier: _username.text, pin: pin);
+      HapticFeedback.mediumImpact();
+      services.session.set(session);
+      if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    } on BackendException catch (e) {
+      HapticFeedback.heavyImpact();
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _pin = '';
+        _shake++;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = FajrPalette.of(context);
+    final t = Theme.of(context).textTheme;
     return Scaffold(
-      backgroundColor: FajrColors.night,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Real Generated Islamic Dawn Architectural Sanctuary Background
-          Image.asset(
-            'assets/brand/mobile-fajr-sanctuary.jpg',
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => const ColoredBox(color: FajrColors.night),
-          ),
-          // Calibrated Dawn Twilight Gradient Overlay for crisp AAA text contrast
-          Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  FajrColors.night.withValues(alpha: 0.90),
-                  FajrColors.night.withValues(alpha: 0.72),
-                  FajrColors.night.withValues(alpha: 0.94),
-                ],
-              ),
-            ),
-          ),
-          SafeArea(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Official Brand Lockup + Tagline
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Image.asset(
-                        'assets/brand/lockup-light.png',
-                        height: 46,
-                        fit: BoxFit.contain,
-                        errorBuilder: (_, __, ___) => const Icon(
-                          Icons.mosque_rounded,
-                          size: 44,
-                          color: FajrColors.amber,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    const Text(
-                      'رجال الفجر',
-                      style: TextStyle(
-                        fontFamily: 'NotoSansArabic',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: FajrColors.amber,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'على الفجر منلتقي.',
-                      style: TextStyle(
-                        fontFamily: 'NotoKufiArabic',
-                        fontSize: 32,
-                        fontWeight: FontWeight.w700,
-                        color: FajrColors.ivory,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'سجّل دخولك مرة واحدة بالمنزل، ثم يعمل التطبيق 100% أوفلاين داخل المسجد.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: FajrColors.mutedOnDark,
-                        height: 1.6,
-                      ),
-                    ),
-                    const SizedBox(height: 26),
-
-                    // Slate Brand Login Panel (`24px` radius)
-                    Container(
-                      padding: const EdgeInsets.all(22),
-                      decoration: BoxDecoration(
-                        color: FajrColors.slate.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(
-                          color: FajrColors.ivory.withValues(alpha: 0.10),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          TextField(
-                            controller: _identifierCtrl,
-                            style: const TextStyle(color: FajrColors.ivory),
-                            decoration: InputDecoration(
-                              labelText: 'اسم المستخدم أو الكود القصير',
-                              labelStyle: const TextStyle(color: FajrColors.mutedOnDark),
-                              prefixIcon: const Icon(
-                                Icons.person_outline_rounded,
-                                color: FajrColors.amber,
-                              ),
-                              filled: true,
-                              fillColor: FajrColors.night.withValues(alpha: 0.72),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: BorderSide.none,
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(
-                                  color: FajrColors.amber,
-                                  width: 1.5,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          TextField(
-                            controller: _pinCtrl,
-                            obscureText: true,
-                            keyboardType: TextInputType.number,
-                            style: const TextStyle(color: FajrColors.ivory),
-                            decoration: InputDecoration(
-                              labelText: 'رمز الدخول السري (PIN)',
-                              labelStyle: const TextStyle(color: FajrColors.mutedOnDark),
-                              prefixIcon: const Icon(
-                                Icons.lock_outline_rounded,
-                                color: FajrColors.amber,
-                              ),
-                              filled: true,
-                              fillColor: FajrColors.night.withValues(alpha: 0.72),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: BorderSide.none,
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(
-                                  color: FajrColors.amber,
-                                  width: 1.5,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (_error != null) ...[
-                            const SizedBox(height: 14),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: FajrColors.actionNeeded,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                _error!,
-                                style: const TextStyle(
-                                  color: FajrColors.night,
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 20),
-                          FajrPressScale(
-                            heavyHaptic: true,
-                            onTap: _loading ? null : _submit,
-                            child: Container(
-                              height: 54,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: FajrColors.amber,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: _loading
-                                  ? const SizedBox(
-                                      width: 22,
-                                      height: 22,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                        color: FajrColors.night,
-                                      ),
-                                    )
-                                  : const Text(
-                                      'دخول وتجهيز بيانات المسجد',
-                                      style: TextStyle(
-                                        fontFamily: 'NotoSansArabic',
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w700,
-                                        color: FajrColors.night,
-                                      ),
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          FajrPressScale(
-                            onTap: _loading ? null : _submitFaceLogin,
-                            child: Container(
-                              height: 48,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: FajrColors.present.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: FajrColors.present.withValues(alpha: 0.45),
-                                ),
-                              ),
-                              child: const Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.face_retouching_natural_rounded,
-                                    size: 19,
-                                    color: FajrColors.present,
-                                  ),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    'الدخول بالوجه الفريد + PIN',
-                                    style: TextStyle(
-                                      fontFamily: 'NotoSansArabic',
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                      color: FajrColors.present,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          FajrPressScale(
-                            onTap: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => RegisterScreen(
-                                    authService: widget.authService,
-                                    crypto: widget.crypto,
-                                    onRegistered: widget.onLoggedIn,
-                                  ),
-                                ),
-                              );
-                            },
-                            child: Container(
-                              height: 50,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: FajrColors.night.withValues(alpha: 0.72),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: FajrColors.amber.withValues(alpha: 0.45),
-                                ),
-                              ),
-                              child: const Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.person_add_alt_1_rounded,
-                                    size: 19,
-                                    color: FajrColors.amber,
-                                  ),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    'إنشاء حساب جديد (بالتحقق الحي للوجه)',
-                                    style: TextStyle(
-                                      fontFamily: 'NotoSansArabic',
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                      color: FajrColors.ivory,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
+      backgroundColor: p.background,
+      appBar: AppBar(
+        leadingWidth: 44 + Gap.screen,
+        leading: Padding(
+          padding: const EdgeInsetsDirectional.only(start: Gap.screen),
+          child: Center(child: FajrBackButton(onPressed: () {
+          if (_stage == _LoginStage.pin) {
+            setState(() {
+              _stage = _LoginStage.identify;
+              _pin = '';
+              _error = null;
+            });
+          } else {
+            Navigator.of(context).maybePop();
+          }
+        })),
+        ),
       ),
+      body: SafeArea(
+        top: false,
+        child: AnimatedSwitcher(
+          duration: Motion.of(context, const Duration(milliseconds: 320)),
+          switchInCurve: Motion.enter,
+          transitionBuilder: (child, a) => FadeTransition(
+            opacity: a,
+            child: SlideTransition(position: Tween(begin: const Offset(-0.06, 0), end: Offset.zero).animate(a), child: child),
+          ),
+          child: _stage == _LoginStage.identify ? _identify(p, t) : _pinStage(p, t),
+        ),
+      ),
+    );
+  }
+
+  Widget _identify(FajrPalette p, TextTheme t) {
+    return ListView(
+      key: const ValueKey('identify'),
+      padding: const EdgeInsets.symmetric(horizontal: Gap.screen),
+      children: [
+        FadeSlideIn(child: Text('أهلاً بعودتك', style: t.displaySmall)),
+        const SizedBox(height: Gap.xs),
+        FadeSlideIn(index: 1, child: Text('اكتب اسم المستخدم، ثم رمزك السري.', style: t.bodyLarge?.copyWith(color: p.secondaryLabel))),
+        const SizedBox(height: Gap.xl),
+        FadeSlideIn(
+          index: 2,
+          child: FajrTextField(
+            controller: _username,
+            label: 'اسم المستخدم',
+            hint: 'مثال: mohammad.a.4821',
+            icon: Icons.alternate_email_rounded,
+            textDirection: TextDirection.ltr,
+            keyboardType: TextInputType.visiblePassword,
+            autofillHints: const [AutofillHints.username],
+            textInputAction: TextInputAction.next,
+            onSubmitted: (_) => _toPin(),
+            error: _error,
+          ),
+        ),
+        const SizedBox(height: Gap.lg),
+        FadeSlideIn(index: 3, child: FajrButton(label: 'التالي', icon: Icons.arrow_forward_rounded, onPressed: _toPin)),
+        const SizedBox(height: Gap.xl),
+        FadeSlideIn(
+          index: 4,
+          child: Row(children: [
+            Expanded(child: Divider(color: p.separator)),
+            Padding(padding: const EdgeInsets.symmetric(horizontal: Gap.sm), child: Text('أو', style: t.bodySmall)),
+            Expanded(child: Divider(color: p.separator)),
+          ]),
+        ),
+        const SizedBox(height: Gap.lg),
+        FadeSlideIn(
+          index: 5,
+          child: FajrButton.tinted(label: 'الدخول بالوجه', icon: Icons.face_rounded, onPressed: _useFace),
+        ),
+      ],
+    );
+  }
+
+  Widget _pinStage(FajrPalette p, TextTheme t) {
+    final who = _face != null ? 'تم التقاط وجهك' : _username.text.trim().toLowerCase();
+    return Column(
+      key: const ValueKey('pin'),
+      children: [
+        const SizedBox(height: Gap.md),
+        Text('أدخل رمزك السري', style: t.headlineMedium),
+        const SizedBox(height: Gap.xs),
+        Directionality(
+          textDirection: _face != null ? TextDirection.rtl : TextDirection.ltr,
+          child: Text(who, style: t.bodyMedium),
+        ),
+        const Spacer(),
+        PinPad(
+          value: _pin,
+          shakeTrigger: _shake,
+          error: _error,
+          onChanged: (v) {
+            if (_busy) return;
+            setState(() {
+              _pin = v;
+              _error = null;
+            });
+            if (v.length == 4) _submit(v);
+          },
+        ),
+        const SizedBox(height: Gap.md),
+        SizedBox(height: 28, child: _busy ? const CircularProgressIndicator.adaptive() : null),
+        const Spacer(),
+      ],
+    );
+  }
+}
+
+/// RTL-aware back button with a 44pt target.
+class FajrBackButton extends StatelessWidget {
+  final VoidCallback onPressed;
+  const FajrBackButton({super.key, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: FajrIconButton(icon: Icons.arrow_back_rounded, onPressed: onPressed, semanticLabel: 'رجوع'),
     );
   }
 }

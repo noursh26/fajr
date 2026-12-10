@@ -8,6 +8,9 @@ import '../../core/ble/mosque_mesh_service.dart';
 import '../../core/crypto/ble_token_service.dart';
 import '../../core/platform/screen_security_service.dart';
 import '../../core/time/offline_clock_service.dart';
+import '../../design/components.dart';
+import '../../design/tokens.dart';
+import '../../design/visuals.dart';
 
 /// Bidirectional Offline Peer QR Fallback Screen:
 /// - Tab 1: Scan a nearby peer/supervisor's 15-second Rotating QR (`0xFA1A...`).
@@ -30,9 +33,8 @@ class PeerQrScannerScreen extends StatefulWidget {
   State<PeerQrScannerScreen> createState() => _PeerQrScannerScreenState();
 }
 
-class _PeerQrScannerScreenState extends State<PeerQrScannerScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabs;
+class _PeerQrScannerScreenState extends State<PeerQrScannerScreen> {
+  int _tab = 0;
   Timer? _rotateTimer;
   String? _myQrUuid;
   int _secondsLeft = BleTokenService.bleSlotSeconds;
@@ -42,7 +44,6 @@ class _PeerQrScannerScreenState extends State<PeerQrScannerScreen>
   void initState() {
     super.initState();
     ScreenSecurityService.enableScreenshotProtection();
-    _tabs = TabController(length: 2, vsync: this);
     _refreshMyQr();
     _rotateTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       _refreshMyQr();
@@ -100,84 +101,83 @@ class _PeerQrScannerScreenState extends State<PeerQrScannerScreen>
   void dispose() {
     ScreenSecurityService.disableScreenshotProtection();
     _rotateTimer?.cancel();
-    _tabs.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = FajrPalette.of(context);
+    final t = Theme.of(context).textTheme;
     return Scaffold(
-      backgroundColor: const Color(0xFF0C1B2A),
+      backgroundColor: p.background,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0C1B2A),
-        foregroundColor: Colors.white,
-        title: const Text('التوثيق عبر رمز QR (أوفلاين)'),
-        bottom: TabBar(
-          controller: _tabs,
-          indicatorColor: const Color(0xFFC68627),
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white60,
-          tabs: const [
-            Tab(text: 'امسح رمز صديق / مشرف'),
-            Tab(text: 'اعرض رمزي للآخرين'),
-          ],
+        leadingWidth: 44 + Gap.screen,
+        leading: Padding(
+          padding: const EdgeInsetsDirectional.only(start: Gap.screen),
+          child: Center(child: FajrIconButton(icon: Icons.close_rounded, semanticLabel: 'إغلاق', onPressed: () => Navigator.of(context).maybePop())),
         ),
+        title: const Text('رمز QR'),
       ),
-      body: TabBarView(
-        controller: _tabs,
-        children: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              MobileScanner(onDetect: _onQrDetected),
-              Container(
-                width: 240,
-                height: 240,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: const Color(0xFFC68627),
-                    width: 3,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_myQrUuid != null)
-                      QrImageView(
-                        data: _myQrUuid!,
-                        size: 220,
-                        backgroundColor: Colors.white,
-                      )
-                    else
-                      const Text('جاري تهيئة رمز المسجد...'),
-                    const SizedBox(height: 16),
-                    Text(
-                      'يتجدد تلقائياً خلال $_secondsLeft ثانية لحماية المسجد',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF147A5C),
-                      ),
-                    ),
-                  ],
-                ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Gap.screen),
+          child: Column(children: [
+            FajrSegmented<int>(
+              segments: const [(0, 'امسح رمز صديق'), (1, 'اعرض رمزي')],
+              value: _tab,
+              onChanged: (v) => setState(() => _tab = v),
+            ),
+            const SizedBox(height: Gap.lg),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: Motion.of(context, const Duration(milliseconds: 300)),
+                switchInCurve: Motion.enter,
+                child: _tab == 0 ? _scanner(p, t) : _myCode(p, t),
               ),
             ),
-          ),
-        ],
+          ]),
+        ),
       ),
     );
+  }
+
+  Widget _scanner(FajrPalette p, TextTheme t) {
+    return Column(key: const ValueKey('scan'), children: [
+      Text('وجّه الكاميرا إلى رمز QR على هاتف صديق أو المشرف بجانبك.', style: t.bodyMedium, textAlign: TextAlign.center),
+      const SizedBox(height: Gap.lg),
+      AspectRatio(
+        aspectRatio: 1,
+        child: ClipPath(
+          clipper: ShapeBorderClipper(shape: continuous(Radii.card)),
+          child: Stack(fit: StackFit.expand, children: [
+            MobileScanner(onDetect: _onQrDetected),
+            Padding(
+              padding: const EdgeInsets.all(40),
+              child: DecoratedBox(decoration: ShapeDecoration(shape: continuous(Radii.tile, side: BorderSide(color: p.accent, width: 3)))),
+            ),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
+  Widget _myCode(FajrPalette p, TextTheme t) {
+    return Column(key: const ValueKey('mine'), children: [
+      Text('دع من حولك يمسح هذا الرمز ليثبتوا حضورهم.', style: t.bodyMedium, textAlign: TextAlign.center),
+      const SizedBox(height: Gap.lg),
+      Container(
+        padding: const EdgeInsets.all(Gap.lg),
+        decoration: ShapeDecoration(color: Colors.white, shape: continuous(Radii.card)),
+        child: _myQrUuid != null
+            ? QrImageView(data: _myQrUuid!, size: 220, backgroundColor: Colors.white)
+            : const SizedBox(width: 220, height: 220, child: Center(child: CircularProgressIndicator.adaptive())),
+      ),
+      const SizedBox(height: Gap.lg),
+      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        ProgressRing(value: _secondsLeft / BleTokenService.bleSlotSeconds, size: 28, stroke: 4),
+        const SizedBox(width: Gap.xs),
+        Text('يتجدد خلال $_secondsLeft ثانية', style: t.titleSmall),
+      ]),
+    ]);
   }
 }

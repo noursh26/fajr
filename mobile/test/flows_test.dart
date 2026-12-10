@@ -1,0 +1,249 @@
+import 'package:fajr_mobile/app/checkin_engine.dart';
+import 'package:fajr_mobile/core/api/models.dart';
+import 'package:fajr_mobile/design/visuals.dart';
+import 'package:fajr_mobile/features/face/face_scan_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fakes.dart';
+import 'support/harness.dart';
+
+Future<void> tapText(WidgetTester tester, String text, {bool last = false}) async {
+  final f = last ? find.text(text).last : find.text(text).first;
+  await tester.ensureVisible(f);
+  await tester.pump();
+  await tester.tap(f);
+  await settle(tester);
+}
+
+Future<void> enterPin(WidgetTester tester, String pin) async {
+  for (final d in pin.split('')) {
+    await tester.tap(find.descendant(of: find.byType(PinPad), matching: find.text(d)));
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  await settle(tester);
+}
+
+void main() {
+  setUpAll(loadAppFonts);
+
+  testWidgets('new account: one question per step, automatic username, passkey offer', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend();
+    final engine = FakeEngine();
+    final scans = <FaceScanMode>[];
+    await pumpApp(tester, fakeServices(backend: backend, engine: engine, onScan: (m) {
+      scans.add(m);
+      return demoFace();
+    }));
+
+    expect(find.text('رجال الفجر'), findsOneWidget);
+    await tapText(tester, 'إنشاء حساب جديد');
+
+    // 1. Name → the username appears by itself.
+    expect(find.text('1/7'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'محمد أحمد');
+    await settle(tester);
+    expect(find.text('mohammad.a.4821'), findsWidgets);
+    await tapText(tester, 'متابعة');
+
+    // 2. Age group.
+    expect(find.text('2/7'), findsOneWidget);
+    await tapText(tester, 'متابعة'); // nothing chosen → stays
+    expect(find.text('2/7'), findsOneWidget);
+    await tapText(tester, '18 سنة فأكثر');
+    await tapText(tester, 'متابعة');
+
+    // 3. Mosque.
+    await tapText(tester, 'مسجد الهدى');
+    await tapText(tester, 'متابعة');
+
+    // 4–5. PIN and confirmation (weak PINs refused).
+    await enterPin(tester, '1234');
+    expect(find.textContaining('أصعب'), findsWidgets);
+    await enterPin(tester, '2580');
+    await enterPin(tester, '2581');
+    expect(find.textContaining('غير متطابق'), findsWidgets);
+    await enterPin(tester, '2580');
+
+    // 6. Face.
+    await tapText(tester, 'ابدأ المسح');
+    expect(scans, [FaceScanMode.enroll]);
+    await tapText(tester, 'متابعة');
+
+    // 7. Review, then create.
+    expect(find.text('مسجد الهدى'), findsOneWidget);
+    await tapText(tester, 'إنشاء الحساب');
+
+    final r = backend.lastRegistration!;
+    expect(r.name, 'محمد أحمد');
+    expect(r.username, 'mohammad.a.4821');
+    expect(r.mosqueId, 2);
+    expect(r.pin, '2580');
+    expect(r.ageGroup, 'adult');
+    expect(r.face.modelVersion, 'mlkit_geometry_v1');
+    expect(engine.calls, contains('saveOwnFace'));
+
+    expect(find.text('أهلاً بك يا محمد!'), findsOneWidget);
+    await tapText(tester, 'إضافة مفتاح مرور');
+    expect(backend.calls.any((c) => c.startsWith('registerPasskey')), isTrue);
+    await tapText(tester, 'ابدأ');
+    expect(find.text('سجّل حضور الفجر'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('minors add a guardian, and the guardian face is scanned too', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend();
+    var scans = 0;
+    await pumpApp(tester, fakeServices(backend: backend, onScan: (m) {
+      scans++;
+      return demoFace(v: scans * 0.1);
+    }));
+    await tapText(tester, 'إنشاء حساب جديد');
+    await tester.enterText(find.byType(TextField).first, 'سامي خالد');
+    await settle(tester);
+    await tapText(tester, 'متابعة');
+    await tapText(tester, 'من 12 إلى 14 سنة');
+    await tapText(tester, 'متابعة');
+    expect(find.text('3/8'), findsOneWidget); // guardian step added
+    await tapText(tester, 'مسجد النور');
+    await tapText(tester, 'متابعة');
+    await enterPin(tester, '1593');
+    await enterPin(tester, '1593');
+    await tapText(tester, 'ابدأ المسح');
+    await tapText(tester, 'متابعة');
+    await tester.enterText(find.byType(TextField).first, 'أحمد سامي');
+    await settle(tester);
+    await tapText(tester, 'ابدأ المسح');
+    await tapText(tester, 'متابعة');
+    await tapText(tester, 'إنشاء الحساب');
+    expect(scans, 2);
+    expect(backend.lastRegistration!.guardianName, 'أحمد سامي');
+    expect(backend.lastRegistration!.guardianFace, isNotNull);
+    await unmount(tester);
+  });
+
+  testWidgets('sign in with username and PIN; wrong PIN shakes and clears', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend()..loginError = const BackendException('اسم المستخدم أو الرمز غير صحيح');
+    await pumpApp(tester, fakeServices(backend: backend));
+    await tapText(tester, 'لدي حساب — تسجيل الدخول');
+    await tester.enterText(find.byType(TextField).first, 'mohammad.a.4821');
+    await tapText(tester, 'التالي');
+    await enterPin(tester, '1111');
+    expect(find.text('اسم المستخدم أو الرمز غير صحيح'), findsOneWidget);
+
+    backend.loginError = null;
+    await enterPin(tester, '2580');
+    expect(backend.calls.last, 'login:mohammad.a.4821:2580');
+    expect(find.text('سجّل حضور الفجر'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('check-in: Bluetooth finds the mosque → face → saved', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine();
+    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await tapText(tester, 'سجّل حضور الفجر');
+    expect(find.text('وجدنا المسجد — خطوة أخيرة'), findsOneWidget);
+    await tapText(tester, 'تأكيد بالوجه');
+    expect(find.text('تقبّل الله طاعتك!'), findsOneWidget);
+    expect(engine.calls, ['probe', 'self:1:7']);
+    expect(find.textContaining('سيتزامن تلقائياً'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('check-in: nobody nearby → QR fallback; Bluetooth off → guidance', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine()..outcome = ProbeOutcome.nobody;
+    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await tapText(tester, 'سجّل حضور الفجر');
+    expect(find.text('لم نجد أحداً حولك'), findsOneWidget);
+    await tapText(tester, 'مسح رمز QR');
+    expect(engine.calls, contains('qr'));
+    expect(find.text('وجدنا المسجد — خطوة أخيرة'), findsOneWidget);
+
+    engine.outcome = ProbeOutcome.bluetoothOff;
+    await unmount(tester);
+    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await tapText(tester, 'سجّل حضور الفجر');
+    expect(find.text('شغّل البلوتوث'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a face that does not match is refused and nothing is saved', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine()..ownFaceProblem = 'الوجه لا يطابق صاحب الحساب';
+    await pumpApp(tester, fakeServices(engine: engine, session: demoSession));
+    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'تأكيد بالوجه');
+    expect(engine.calls, ['probe']);
+    expect(find.text('تقبّل الله طاعتك!'), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('tabs: points, leaderboard and account all load', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend();
+    await pumpApp(tester, fakeServices(backend: backend, session: demoSession));
+
+    await tapText(tester, 'نقاطي');
+    expect(find.text('مجموع نقاطك'), findsOneWidget);
+    expect(find.text('كيف أكسب النقاط؟'), findsOneWidget);
+    expect(find.text('+25'), findsOneWidget);
+
+    await tapText(tester, 'الترتيب');
+    expect(find.text('محمد أحمد (أنت)'), findsOneWidget);
+    await tapText(tester, 'المساجد');
+
+    await tapText(tester, 'حسابي');
+    expect(find.text('@mohammad.a.4821'), findsOneWidget);
+    await tapText(tester, 'طلب عذر ليوم');
+    await tapText(tester, 'مرض');
+    await tapText(tester, 'إرسال الطلب');
+    expect(backend.calls, contains('freeze:مرض'));
+
+    await tapText(tester, 'تسجيل الخروج');
+    await tapText(tester, 'تسجيل الخروج', last: true); // dialog confirm
+    expect(backend.calls, contains('logout'));
+    expect(find.text('إنشاء حساب جديد'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('points error state retries', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend()..failPoints = true;
+    await pumpApp(tester, fakeServices(backend: backend, session: demoSession));
+    await tapText(tester, 'نقاطي');
+    expect(find.text('تعذّر تحميل النقاط'), findsOneWidget);
+    backend.failPoints = false;
+    await tapText(tester, 'إعادة المحاولة');
+    expect(find.text('مجموع نقاطك'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('supervisor awards points to several students at once', (tester) async {
+    setPhone(tester);
+    final backend = FakeBackend();
+    await pumpApp(tester, fakeServices(backend: backend, session: supervisorSession));
+    await tapText(tester, 'الإشراف');
+    await tapText(tester, 'عمر سعيد');
+    await tapText(tester, 'زيد علي');
+    expect(find.text('2 محدد'), findsOneWidget);
+    await tapText(tester, 'منح / خصم نقاط');
+    await tapText(tester, '10');
+    await tapText(tester, 'مساعدة');
+    await tapText(tester, 'منح 10 نقطة'); // no reason yet
+    expect(find.textContaining('اكتب سبباً'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'ساعدا في ترتيب المصلى');
+    await tapText(tester, 'منح 10 نقطة');
+    expect(backend.calls, contains('adjust:1,3:10:helper'));
+    expect(find.textContaining('تم تحديث نقاط 2'), findsOneWidget);
+
+    await tapText(tester, 'مراجعة الحضور');
+    await tapText(tester, 'تأكيد');
+    expect(backend.calls, contains('cosign:11'));
+    await unmount(tester);
+  });
+}

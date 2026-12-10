@@ -208,6 +208,71 @@ export interface OverviewResponse {
   mosque_leaderboard: MosqueLeaderboardEntry[];
 }
 
+
+// ------------------------------------------------------------------ points control
+
+export type PointRuleKind = "completion" | "early_bonus" | "streak_bonus" | "escalating";
+
+export interface PointRuleConfig {
+  points?: number;
+  length?: number;
+  repeat?: boolean;
+  base?: number;
+  step?: number;
+  max?: number | null;
+  on_break?: "reset" | "percent" | "fixed" | "keep";
+  break_value?: number;
+}
+
+export interface PointRuleItem {
+  id: number | null;
+  name: string;
+  kind: PointRuleKind;
+  config: PointRuleConfig;
+  is_active: boolean;
+  effective_from: string | null;
+  effective_until: string | null;
+  description?: string;
+}
+
+export interface PreviewDay {
+  points: number;
+  cumulative: number;
+  streak: number;
+  attended: boolean;
+  frozen: boolean;
+}
+
+export interface PreviewScenario {
+  label: string;
+  total: number;
+  best_streak: number;
+  days: PreviewDay[];
+}
+
+export type PointsPreview = Record<string, PreviewScenario>;
+
+export interface PointRulesResponse {
+  campaign: { id: number; name: string; points_base: number; points_early: number; daily_points_cap: number | null };
+  is_default: boolean;
+  daily_points_cap: number | null;
+  kinds: { kind: PointRuleKind; label: string }[];
+  rules: PointRuleItem[];
+  preview: PointsPreview;
+}
+
+export interface PointAdjustmentItem {
+  id: number;
+  student_id: number;
+  campaign_id: number;
+  points: number;
+  category: string;
+  reason: string;
+  created_at: string;
+  student?: { id: number; name: string; mosque?: { id: number; name: string } | null } | null;
+  actor?: { id: number; name: string } | null;
+}
+
 async function request<T>(
   path: string,
   token: string | null,
@@ -241,6 +306,44 @@ async function request<T>(
 }
 
 export const fajrApi = {
+  getPointRules: (token: string, campaignId: number) =>
+    request<PointRulesResponse>(`/admin/campaigns/${campaignId}/point-rules`, token),
+
+  savePointRules: (token: string, campaignId: number, rules: PointRuleItem[], dailyCap: number | null, recalculate = true) =>
+    request<{ saved: boolean; recalculated_students: number | null; rules: PointRuleItem[] }>(
+      `/admin/campaigns/${campaignId}/point-rules`,
+      token,
+      { method: "PUT", body: JSON.stringify({ rules, daily_points_cap: dailyCap, recalculate }) }
+    ),
+
+  previewPointRules: (token: string, campaignId: number, rules: PointRuleItem[], dailyCap: number | null, pattern?: string) =>
+    request<PointsPreview>(`/admin/campaigns/${campaignId}/point-rules/preview`, token, {
+      method: "POST",
+      body: JSON.stringify({ rules, daily_points_cap: dailyCap, pattern: pattern || null }),
+    }),
+
+  recalculatePoints: (token: string, campaignId: number) =>
+    request<{ recalculated_students: number }>(`/admin/campaigns/${campaignId}/points/recalculate`, token, { method: "POST" }),
+
+  getPointAdjustments: (token: string, params?: { student_id?: number; campaign_id?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.student_id) q.set("student_id", String(params.student_id));
+    if (params?.campaign_id) q.set("campaign_id", String(params.campaign_id));
+    const qs = q.toString();
+    return request<{ adjustments: PointAdjustmentItem[] }>(`/admin/point-adjustments${qs ? `?${qs}` : ""}`, token);
+  },
+
+  createPointAdjustment: (
+    token: string,
+    payload: { student_ids: number[]; points: number; category: string; reason: string; campaign_id?: number }
+  ) =>
+    request<{ totals: { student_id: number; total_points: number }[] }>("/admin/point-adjustments", token, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  revertPointAdjustment: (token: string, id: number) =>
+    request<{ reverted: boolean }>(`/admin/point-adjustments/${id}`, token, { method: "DELETE" }),
   login: (identifier: string, password: string) =>
     request<{ token: string; user: AuthUser }>("/auth/login", null, {
       method: "POST",

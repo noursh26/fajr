@@ -4,6 +4,8 @@ use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\LeaderboardController;
 use App\Http\Controllers\Api\V1\OfflineSyncController;
+use App\Http\Controllers\Api\V1\PasskeyController;
+use App\Http\Controllers\Api\V1\PointsController;
 use App\Http\Controllers\Api\V1\SupervisorController;
 use Illuminate\Support\Facades\Route;
 
@@ -19,12 +21,28 @@ Route::prefix('v1')->group(function () {
     Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:30,1');
     Route::post('/auth/face-login', [AuthController::class, 'faceLogin'])->middleware('throttle:15,1');
+    Route::get('/auth/username-suggestion', [AuthController::class, 'usernameSuggestion'])->middleware('throttle:30,1');
+
+    // One-tap passkey sign-in (device-bound Ed25519 key unlocked by the phone's biometrics)
+    Route::post('/auth/passkey/options', [PasskeyController::class, 'loginOptions'])->middleware('throttle:30,1');
+    Route::post('/auth/passkey/login', [PasskeyController::class, 'login'])->middleware('throttle:15,1');
 
     Route::middleware('auth:sanctum')->group(function () {
         // Account & Biometrics (Unique Encrypted Face ID + Mandatory Store Delete)
         Route::post('/auth/biometric/enroll', [AuthController::class, 'enrollBiometric']);
         Route::post('/auth/identify-face', [AuthController::class, 'identifyFace'])->middleware('throttle:30,1');
         Route::delete('/account', [AuthController::class, 'deleteAccount']);
+
+        // Passkeys management
+        Route::get('/auth/passkeys', [PasskeyController::class, 'index']);
+        Route::post('/auth/passkeys/options', [PasskeyController::class, 'registrationOptions']);
+        Route::post('/auth/passkeys', [PasskeyController::class, 'register']);
+        Route::delete('/auth/passkeys/{passkey}', [PasskeyController::class, 'destroy']);
+
+        // Points: student summary + supervisor quick awards
+        Route::get('/points/me', [PointsController::class, 'mySummary']);
+        Route::get('/supervisor/points/roster', [PointsController::class, 'supervisorRoster']);
+        Route::post('/supervisor/points/adjust', [PointsController::class, 'supervisorAdjust'])->middleware('throttle:60,1');
 
         // Offline-First Student & Peer Sync
         Route::get('/bootstrap/offline-pack', [OfflineSyncController::class, 'bootstrapOfflinePack']);
@@ -59,5 +77,14 @@ Route::prefix('v1')->group(function () {
         Route::get('/checkins', [AdminDashboardController::class, 'listCheckins']);
         Route::get('/student-leaderboard', [AdminDashboardController::class, 'studentLeaderboard']);
         Route::get('/audit-chain', [AdminDashboardController::class, 'auditChain']);
+
+        // Points control (rules engine + manual adjustments)
+        Route::get('/campaigns/{campaign}/point-rules', [PointsController::class, 'showRules']);
+        Route::put('/campaigns/{campaign}/point-rules', [PointsController::class, 'updateRules']);
+        Route::post('/campaigns/{campaign}/point-rules/preview', [PointsController::class, 'previewRules']);
+        Route::post('/campaigns/{campaign}/points/recalculate', [PointsController::class, 'recalculate']);
+        Route::get('/point-adjustments', [PointsController::class, 'listAdjustments']);
+        Route::post('/point-adjustments', [PointsController::class, 'storeAdjustment']);
+        Route::delete('/point-adjustments/{adjustment}', [PointsController::class, 'destroyAdjustment']);
     });
 });

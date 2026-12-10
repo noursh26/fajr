@@ -12,6 +12,7 @@
 
     <!-- On-Device Face Liveness & Peer QR Fallback -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Sync Outbox & Background Workmanager -->
     <uses-permission android:name="android.permission.INTERNET" />

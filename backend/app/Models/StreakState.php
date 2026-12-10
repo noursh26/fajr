@@ -13,6 +13,9 @@ class StreakState extends Model
         'current_streak',
         'longest_streak',
         'total_points',
+        'checkin_points',
+        'adjustment_points',
+        'rule_state',
         'early_count',
         'approved_days',
         'freezes_used_month',
@@ -23,6 +26,7 @@ class StreakState extends Model
     {
         return [
             'last_approved_date' => 'date',
+            'rule_state' => 'array',
         ];
     }
 

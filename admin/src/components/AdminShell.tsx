@@ -35,6 +35,7 @@ import {
   StudentRankItem,
   UserItem,
 } from "@/lib/api";
+import PointsPanel from "./PointsPanel";
 import TrustOverrideModal from "./TrustOverrideModal";
 import { DawnMotivationBanner, resolveFajrTier } from "./ui/FajrMotivationWidgets";
 
@@ -43,6 +44,7 @@ type TabId =
   | "checkins"
   | "users"
   | "campaigns"
+  | "points"
   | "transparency"
   | "mosques"
   | "audit";
@@ -512,6 +514,12 @@ export default function AdminShell() {
       eyebrow: "إدارة الحملة · طلبات التجميد",
       icon: <CalendarCog className="h-4 w-4" />,
       badge: pendingFreezesCount || undefined,
+    },
+    {
+      id: "points",
+      label: "نظام النقاط",
+      eyebrow: "القواعد · النقاط المتزايدة · التعديل اليدوي",
+      icon: <Sparkles className="h-4 w-4" />,
     },
     {
       id: "transparency",
@@ -1382,6 +1390,10 @@ export default function AdminShell() {
         {/* ================================================================= */}
         {/* TAB 4: CAMPAIGNS & STREAK FREEZES                                  */}
         {/* ================================================================= */}
+        {activeTab === "points" && token && (
+          <PointsPanel token={token} campaigns={campaigns} users={users} notify={showNotice} />
+        )}
+
         {activeTab === "campaigns" && (
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <section className="space-y-4">

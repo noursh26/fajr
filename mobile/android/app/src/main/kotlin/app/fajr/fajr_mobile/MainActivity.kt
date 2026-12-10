@@ -3,7 +3,7 @@ package app.fajr.fajr_mobile
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
@@ -13,7 +13,7 @@ import io.flutter.plugin.common.MethodChannel
  * 2. `app.fajr/monotonic_clock`: exposes hardware `SystemClock.elapsedRealtime()` & `Settings.Global.BOOT_COUNT`
  *    so offline check-in timestamps remain completely immune to manual OS wall-clock tampering.
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 

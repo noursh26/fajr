@@ -22,6 +22,8 @@
 	<string>يُستخدم الموقع الجغرافي فقط عند ضغط زر تسجيل الحضور للتحقق من وجودك عند باب المسجد وحساب وقت أذان الفجر بدقة.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>تُستخدم الكاميرا للتحقق السريع من الوجه الحي محلياً دون حفظ أي صورة خام، أو لمسح رمز QR الاحتياطي داخل المسجد.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>يُستخدم Face ID لتسجيل الدخول السريع بمفتاح المرور دون كتابة الرمز السري.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

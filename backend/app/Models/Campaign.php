@@ -15,6 +15,7 @@ class Campaign extends Model
         'points_base',
         'points_early',
         'points_helper',
+        'daily_points_cap',
         'max_freezes_per_month',
         'quorum_min_devices',
         'checkin_window_minutes',
@@ -37,5 +38,15 @@ class Campaign extends Model
     public function streakStates(): HasMany
     {
         return $this->hasMany(StreakState::class);
+    }
+
+    public function pointRules(): HasMany
+    {
+        return $this->hasMany(PointRule::class)->orderBy('sort_order')->orderBy('id');
+    }
+
+    public function pointAdjustments(): HasMany
+    {
+        return $this->hasMany(PointAdjustment::class);
     }
 }

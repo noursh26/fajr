@@ -16,6 +16,32 @@ class CryptoEnvelopeService
     public const BLE_SLOT_SECONDS = 15;
     public const FACE_UNIQUE_THRESHOLD = 0.72;
     public const FACE_MATCH_THRESHOLD = 0.58;
+
+    /**
+     * On-device geometric descriptors (used when no recognition model is bundled) share a
+     * common shape bias, so different people score much higher than with a learned embedding.
+     * They are only ever compared with vectors of the same model and with stricter thresholds.
+     */
+    public const GEOMETRY_MODEL_PREFIX = 'mlkit_geometry';
+
+    public const GEOMETRY_UNIQUE_THRESHOLD = 0.985;
+
+    public const GEOMETRY_MATCH_THRESHOLD = 0.95;
+
+    public function isGeometryModel(?string $modelVersion): bool
+    {
+        return $modelVersion !== null && str_starts_with($modelVersion, self::GEOMETRY_MODEL_PREFIX);
+    }
+
+    public function uniqueThreshold(?string $modelVersion): float
+    {
+        return $this->isGeometryModel($modelVersion) ? self::GEOMETRY_UNIQUE_THRESHOLD : self::FACE_UNIQUE_THRESHOLD;
+    }
+
+    public function matchThreshold(?string $modelVersion): float
+    {
+        return $this->isGeometryModel($modelVersion) ? self::GEOMETRY_MATCH_THRESHOLD : self::FACE_MATCH_THRESHOLD;
+    }
     public const MAX_MINORS_PER_GUARDIAN = 8;
 
     /**
@@ -286,9 +312,11 @@ class CryptoEnvelopeService
      * @param  list<float>  $newVector
      * @return array{unique: bool, conflict_user_id: int|null, conflict_mosque_id: int|null, similarity: float}
      */
-    public function checkGlobalFaceUniqueness(array $newVector, ?int $excludeUserId = null): array
+    public function checkGlobalFaceUniqueness(array $newVector, ?int $excludeUserId = null, ?string $modelVersion = null): array
     {
+        $threshold = $this->uniqueThreshold($modelVersion);
         $query = UserBiometric::query()
+            ->when($modelVersion !== null, fn ($q) => $q->where('model_version', $modelVersion))
             ->whereHas('user', function ($q) use ($excludeUserId) {
                 $q->where('status', 'active');
                 if ($excludeUserId !== null) {
@@ -300,7 +328,7 @@ class CryptoEnvelopeService
         foreach ($query->cursor() as $other) {
             $vec = $this->decryptVector($other->encrypted_centroid_aes256gcm);
             $sim = $this->cosineSimilarity($newVector, $vec);
-            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+            if ($sim >= $threshold) {
                 return [
                     'unique' => false,
                     'conflict_user_id' => $other->user_id,
@@ -329,8 +357,13 @@ class CryptoEnvelopeService
         array $probeVector,
         float $threshold = self::FACE_UNIQUE_THRESHOLD,
         ?int $mosqueId = null,
+        ?string $modelVersion = null,
     ): array {
+        if ($modelVersion !== null) {
+            $threshold = max($threshold, $this->uniqueThreshold($modelVersion));
+        }
         $query = UserBiometric::query()
+            ->when($modelVersion !== null, fn ($q) => $q->where('model_version', $modelVersion))
             ->whereHas('user', function ($q) use ($mosqueId) {
                 $q->where('status', 'active');
                 if ($mosqueId !== null) {
@@ -379,8 +412,9 @@ class CryptoEnvelopeService
      * @param  list<float>  $guardianVector
      * @return array{valid: bool, code: string|null, message: string|null, matched_adult_user_id: int|null, existing_minors_count: int}
      */
-    public function validateGuardianFaceForMinor(array $studentVector, array $guardianVector): array
+    public function validateGuardianFaceForMinor(array $studentVector, array $guardianVector, ?string $modelVersion = null): array
     {
+        $threshold = $this->uniqueThreshold($modelVersion);
         if (! $this->isValidFaceVector($guardianVector)) {
             return [
                 'valid' => false,
@@ -391,7 +425,7 @@ class CryptoEnvelopeService
             ];
         }
 
-        if ($this->cosineSimilarity($studentVector, $guardianVector) >= self::FACE_UNIQUE_THRESHOLD) {
+        if ($this->cosineSimilarity($studentVector, $guardianVector) >= $threshold) {
             return [
                 'valid' => false,
                 'code' => 'GUARDIAN_FACE_SAME_AS_STUDENT',
@@ -405,6 +439,7 @@ class CryptoEnvelopeService
 
         // Check whether the guardian face matches any registered user (reject if minor; link if adult)
         $usersWithFace = UserBiometric::query()
+            ->when($modelVersion !== null, fn ($q) => $q->where('model_version', $modelVersion))
             ->whereHas('user', fn ($q) => $q->where('status', 'active'))
             ->with('user:id,age_group')
             ->cursor();
@@ -412,7 +447,7 @@ class CryptoEnvelopeService
         foreach ($usersWithFace as $bio) {
             $vec = $this->decryptVector($bio->encrypted_centroid_aes256gcm);
             $sim = $this->cosineSimilarity($guardianVector, $vec);
-            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+            if ($sim >= $threshold) {
                 if ($bio->user && $bio->user->age_group !== User::AGE_ADULT) {
                     return [
                         'valid' => false,
@@ -431,12 +466,13 @@ class CryptoEnvelopeService
         $existingMinors = 0;
         $guardianRecords = UserBiometric::query()
             ->whereNotNull('guardian_encrypted_centroid_aes256gcm')
+            ->when($modelVersion !== null, fn ($q) => $q->where('model_version', $modelVersion))
             ->whereHas('user', fn ($q) => $q->where('status', 'active'))
             ->cursor();
 
         foreach ($guardianRecords as $rec) {
             $gVec = $this->decryptVector((string) $rec->guardian_encrypted_centroid_aes256gcm);
-            if ($this->cosineSimilarity($guardianVector, $gVec) >= self::FACE_UNIQUE_THRESHOLD) {
+            if ($this->cosineSimilarity($guardianVector, $gVec) >= $threshold) {
                 $existingMinors++;
             }
         }
@@ -467,16 +503,18 @@ class CryptoEnvelopeService
      * @param  list<float>  $newVector
      * @return array{unique: bool, conflict_user_id: int|null, similarity: float}
      */
-    public function checkMosqueFaceUniqueness(int $mosqueId, int $userId, array $newVector): array
+    public function checkMosqueFaceUniqueness(int $mosqueId, int $userId, array $newVector, ?string $modelVersion = null): array
     {
+        $threshold = $this->uniqueThreshold($modelVersion);
         $others = UserBiometric::query()
+            ->when($modelVersion !== null, fn ($q) => $q->where('model_version', $modelVersion))
             ->whereHas('user', fn ($q) => $q->where('mosque_id', $mosqueId)->where('id', '!=', $userId))
             ->get();
 
         foreach ($others as $other) {
             $vec = $this->decryptVector($other->encrypted_centroid_aes256gcm);
             $sim = $this->cosineSimilarity($newVector, $vec);
-            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+            if ($sim >= $threshold) {
                 return [
                     'unique' => false,
                     'conflict_user_id' => $other->user_id,
@@ -535,7 +573,7 @@ class CryptoEnvelopeService
         if ($recorder->biometric) {
             $recorderVec = $this->decryptVector($recorder->biometric->encrypted_centroid_aes256gcm);
             $selfSim = $this->cosineSimilarity($probeVector, $recorderVec);
-            if ($selfSim >= self::FACE_UNIQUE_THRESHOLD) {
+            if ($selfSim >= $this->uniqueThreshold($recorder->biometric->model_version)) {
                 return [
                     'matched' => false,
                     'self_substitution' => true,
@@ -552,7 +590,7 @@ class CryptoEnvelopeService
         $sim = $this->cosineSimilarity($probeVector, $targetVec);
 
         return [
-            'matched' => $sim >= self::FACE_MATCH_THRESHOLD,
+            'matched' => $sim >= $this->matchThreshold($targetStudent->biometric->model_version),
             'self_substitution' => false,
             'similarity' => $sim,
         ];

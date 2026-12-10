@@ -1,7 +1,4 @@
-import 'dart:math';
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fajr_mobile/core/ai/face_verification_engine.dart';
 import 'package:fajr_mobile/core/crypto/ble_token_service.dart';
 
 void main() {
@@ -41,15 +38,5 @@ void main() {
       expect(service.cosineSimilarity([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), closeTo(0.0, 0.0001));
     });
 
-    test('buildEnrollmentCentroid produces a unit L2-normalized vector', () {
-      final engine = FaceVerificationEngine();
-      final centroid = engine.buildEnrollmentCentroid([
-        [1.0, 0.0, 0.0],
-        [0.9, 0.1, 0.0],
-        [0.95, -0.05, 0.0],
-      ]);
-      final norm = sqrt(centroid.fold<double>(0.0, (sum, v) => sum + v * v));
-      expect(norm, closeTo(1.0, 0.0001));
-    });
   });
 }

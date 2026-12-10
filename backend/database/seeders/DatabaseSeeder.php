@@ -40,6 +40,20 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
+        // Demo points rules (editable from the admin console → «النقاط»)
+        if (! $campaign->pointRules()->exists()) {
+            $demoRules = [
+                ['name' => 'حضور الفجر', 'kind' => 'completion', 'config' => ['points' => 10]],
+                ['name' => 'التبكير', 'kind' => 'early_bonus', 'config' => ['points' => 5]],
+                ['name' => 'نقاط الاستمرار', 'kind' => 'escalating', 'config' => ['base' => 0, 'step' => 1, 'max' => 10, 'on_break' => 'percent', 'break_value' => 50]],
+                ['name' => 'أسبوع كامل', 'kind' => 'streak_bonus', 'config' => ['length' => 7, 'points' => 30, 'repeat' => true]],
+                ['name' => 'شهر الثبات', 'kind' => 'streak_bonus', 'config' => ['length' => 30, 'points' => 150, 'repeat' => false]],
+            ];
+            foreach ($demoRules as $order => $rule) {
+                $campaign->pointRules()->create($rule + ['sort_order' => $order, 'is_active' => true]);
+            }
+        }
+
         $mosque1 = Mosque::firstOrCreate(
             ['name' => 'مسجد النور الكبير'],
             [
@@ -196,6 +210,7 @@ class DatabaseSeeder extends Seeder
                     'current_streak' => $sd['streak'],
                     'longest_streak' => $sd['streak'],
                     'total_points' => $sd['points'],
+                    'checkin_points' => $sd['points'],
                     'early_count' => $sd['early'],
                     'approved_days' => $sd['streak'],
                     'last_approved_date' => now('Asia/Amman')->toDateString(),

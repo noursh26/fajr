@@ -9,6 +9,7 @@ use App\Models\UserBiometric;
 use App\Models\UserDevice;
 use App\Services\CryptoEnvelopeService;
 use App\Services\PostQuantumAuditService;
+use App\Support\UsernameGenerator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +21,18 @@ class AuthController extends Controller
     public function __construct(
         private readonly CryptoEnvelopeService $crypto,
         private readonly PostQuantumAuditService $audit,
+        private readonly UsernameGenerator $usernames,
     ) {}
+
+    /**
+     * Suggest a unique username from the student's name (registration never asks them to invent one).
+     */
+    public function usernameSuggestion(Request $request): JsonResponse
+    {
+        $validated = $request->validate(['name' => ['required', 'string', 'min:2', 'max:120']]);
+
+        return response()->json(['username' => $this->usernames->suggest($validated['name'])]);
+    }
 
     /**
      * Public minimal list of active mosques for self-registration picker inside the mobile app.
@@ -49,7 +61,8 @@ class AuthController extends Controller
 
         $rules = [
             'name' => ['required', 'string', 'min:3', 'max:120'],
-            'username' => ['required', 'string', 'min:3', 'max:40', 'unique:users,username'],
+            // Optional: generated automatically from the name when the student does not pick one.
+            'username' => ['nullable', 'string', 'min:3', 'max:40', 'regex:/^[a-z0-9._]+$/i', 'unique:users,username'],
             'pin' => ['required', 'digits_between:4,6'],
             'mosque_id' => ['required', 'integer', 'exists:mosques,id'],
             'age_group' => ['required', 'in:child,middle,high,adult'],
@@ -73,6 +86,7 @@ class AuthController extends Controller
 
         $validated = $request->validate($rules, [
             'username.unique' => 'اسم المستخدم مستخدم مسبقاً، اختر اسماً آخر.',
+            'username.regex' => 'اسم المستخدم يتكون من أحرف إنجليزية وأرقام ونقطة فقط.',
             'liveness_score.min' => 'فشل التحقق من حيوية الوجه — يرجى التصوير المباشر بوجه حقيقي.',
             'biometric_consent.accepted' => 'يلزم الموافقة على حفظ البصمة الرياضية المشفّرة للوجه كمعرّف فريد للحساب.',
             'guardian_name.required' => 'يلزم إدخال اسم ولي الأمر لتوثيق حساب القاصر.',
@@ -80,6 +94,10 @@ class AuthController extends Controller
             'guardian_liveness_score.required' => 'يلزم اجتياز فحص حيوية وجه ولي الأمر أمام الكاميرا.',
             'guardian_liveness_score.min' => 'فشل فحص حيوية وجه ولي الأمر — يرجى تصوير ولي الأمر مباشرةً أمام الكاميرا.',
         ]);
+
+        $validated['username'] = filled($validated['username'] ?? null)
+            ? strtolower(trim($validated['username']))
+            : $this->usernames->suggest($validated['name']);
 
         $mosque = Mosque::query()
             ->where('id', $validated['mosque_id'])
@@ -102,7 +120,7 @@ class AuthController extends Controller
         $guardianValidation = null;
         if ($isMinor) {
             $guardianVector = array_map('floatval', $validated['guardian_face_embedding']);
-            $guardianValidation = $this->crypto->validateGuardianFaceForMinor($vector, $guardianVector);
+            $guardianValidation = $this->crypto->validateGuardianFaceForMinor($vector, $guardianVector, $validated['model_version'] ?? null);
 
             if (! $guardianValidation['valid']) {
                 $status = match ($guardianValidation['code']) {
@@ -148,7 +166,7 @@ class AuthController extends Controller
         }
 
         // Global 1:N Anti-Duplicate-Face Check across ALL mosques & active users
-        $uniqueness = $this->crypto->checkGlobalFaceUniqueness($vector);
+        $uniqueness = $this->crypto->checkGlobalFaceUniqueness($vector, null, $validated['model_version'] ?? null);
         if (! $uniqueness['unique']) {
             $this->audit->record(
                 action: 'duplicate_face_registration_blocked',
@@ -297,6 +315,7 @@ class AuthController extends Controller
             'sig_alg' => ['nullable', 'in:ed25519,ed25519+ml-dsa-44'],
             'public_key_ed25519' => ['required', 'string', 'min:32'],
             'public_key_mldsa44' => ['nullable', 'string'],
+            'model_version' => ['nullable', 'string', 'max:48'],
         ]);
 
         $probe = array_map('floatval', $validated['face_embedding']);
@@ -304,7 +323,7 @@ class AuthController extends Controller
             return response()->json(['message' => 'بيانات بصمة الوجه غير صالحة.'], 422);
         }
 
-        $lookup = $this->crypto->identifyUserByFace($probe);
+        $lookup = $this->crypto->identifyUserByFace($probe, CryptoEnvelopeService::FACE_UNIQUE_THRESHOLD, null, $validated['model_version'] ?? null);
         if (! $lookup['matched'] || $lookup['user'] === null) {
             return response()->json([
                 'message' => 'لم يتم العثور على حساب مطابق لهذا الوجه — يمكنك إنشاء حساب جديد.',
@@ -543,7 +562,7 @@ class AuthController extends Controller
         }
 
         // Global 1:N Anti-Duplicate-Face Guard across ALL mosques & active users
-        $uniqueness = $this->crypto->checkGlobalFaceUniqueness($vector, $target->id);
+        $uniqueness = $this->crypto->checkGlobalFaceUniqueness($vector, $target->id, $validated['model_version'] ?? null);
         if (! $uniqueness['unique']) {
             $this->audit->record(
                 action: 'biometric_duplicate_blocked',
@@ -615,6 +634,7 @@ class AuthController extends Controller
 
         $user->biometric()?->delete();
         $user->devices()->delete();
+        \App\Models\UserPasskey::query()->where('user_id', $user->id)->delete();
         $user->tokens()->delete();
         $user->update([
             'name' => 'حساب محذوف #'.$user->id,

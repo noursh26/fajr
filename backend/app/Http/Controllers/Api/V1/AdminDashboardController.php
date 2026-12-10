@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Points\PointsLedgerService;
+
 use App\Http\Controllers\Controller;
 use App\Models\AuditChainEntry;
 use App\Models\Campaign;
@@ -472,6 +474,9 @@ class AdminDashboardController extends Controller
                 'status' => Checkin::STATUS_REJECTED,
                 'rejection_reason' => 'dispute_confirmed_absent',
             ]);
+            if ($checkin->student && $checkin->campaign) {
+                app(PointsLedgerService::class)->recalculateStudent($checkin->student, $checkin->campaign);
+            }
 
             foreach ($checkin->witnesses()->with('witness')->get() as $w) {
                 if ($w->witness) {

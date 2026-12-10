@@ -31,6 +31,7 @@ dependencies:
   # Cryptography & Secure Device Binding (Ed25519 + HMAC-SHA256; PQC ML-DSA-44 FFI ready)
   cryptography: ^2.7.0
   flutter_secure_storage: ^9.2.4
+  local_auth: ^2.3.0
 
   # On-Device Free Face Liveness & Embeddings (MiniFASNetV2 + EdgeFace-XXS)
   camera: ^0.11.1
