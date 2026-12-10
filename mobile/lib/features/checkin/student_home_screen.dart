@@ -306,7 +306,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   color: const Color(0xFF0C1B2A),
                   boxShadow: [
                     BoxShadow(
-                      color: const Color(0xFF0C1B2A).withOpacity(0.24),
+                      color: const Color(0xFF0C1B2A).withValues(alpha: 0.24),
                       blurRadius: 28,
                       offset: const Offset(0, 12),
                     ),

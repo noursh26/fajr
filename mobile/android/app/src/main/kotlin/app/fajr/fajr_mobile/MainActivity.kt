@@ -1,4 +1,4 @@
-package app.fajr
+package app.fajr.fajr_mobile
 
 import android.os.SystemClock
 import android.provider.Settings

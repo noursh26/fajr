@@ -17,6 +17,7 @@ const _bgSyncTaskName = 'fajr_background_outbox_sync';
 
 @pragma('vm:entry-point')
 void fajrBackgroundDispatcher() {
+  WidgetsFlutterBinding.ensureInitialized();
   Workmanager().executeTask((task, inputData) async {
     try {
       final crypto = BleTokenService();
@@ -37,7 +38,7 @@ void fajrBackgroundDispatcher() {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  Workmanager().initialize(fajrBackgroundDispatcher, isInDebugMode: false);
+  Workmanager().initialize(fajrBackgroundDispatcher);
   Workmanager().registerPeriodicTask(
     'fajrPeriodicSync',
     _bgSyncTaskName,

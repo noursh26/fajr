@@ -60,6 +60,7 @@ jobs:
         working-directory: mobile
         run: |
           flutter create . --platforms=android --org app.fajr --no-overwrite
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle.kts || true
           flutter pub get
           flutter analyze --no-fatal-infos
           flutter test

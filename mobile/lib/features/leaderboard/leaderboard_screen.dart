@@ -196,7 +196,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen>
                 ),
               ),
               Text(
-                '${((m['bayesian_score'] as num?) ?? 0).toStringAsFixed(2)}',
+                ((m['bayesian_score'] as num?) ?? 0).toStringAsFixed(2),
                 style: const TextStyle(
                   fontWeight: FontWeight.w800,
                   color: Color(0xFF147A5C),
