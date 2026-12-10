@@ -57,8 +57,8 @@ class PushNotificationService
      */
     private function dispatchToTopic(string $topic, string $title, string $body, array $data): void
     {
-        $projectId = env('FIREBASE_PROJECT_ID');
-        $accessToken = env('FIREBASE_FCM_ACCESS_TOKEN');
+        $projectId = config('fajr.firebase.project_id');
+        $accessToken = config('fajr.firebase.fcm_access_token');
 
         if (! $projectId || ! $accessToken) {
             Log::info('fajr.fcm.dry_run', [

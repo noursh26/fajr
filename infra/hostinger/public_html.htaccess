@@ -1,0 +1,60 @@
+# ==============================================================================
+# Fajr Men (رجال الفجر) — Hostinger LiteSpeed Unified Subdomain .htaccess
+# Serves static Next.js 16 Admin UI at / & /privacy/
+# Routes /api/* and /up to Laravel 13 via laravel-api.php
+# ==============================================================================
+
+Options -MultiViews -Indexes
+DirectoryIndex index.html
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+
+    # Immutable cache for hashed Next.js assets
+    <FilesMatch "\.(js|css|woff2|png|jpg|svg|ico)$">
+        Header set Cache-Control "public, max-age=31536000, immutable"
+    </FilesMatch>
+
+    # Never cache dynamic Laravel API responses in LiteSpeed or proxies
+    <Files "laravel-api.php">
+        Header always set Cache-Control "no-store, no-cache, must-revalidate, private"
+        Header always set X-LiteSpeed-Cache-Control "no-cache"
+    </Files>
+</IfModule>
+
+# Block hidden dotfiles & sensitive artifacts in public_html
+<FilesMatch "^\.(?!well-known)">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Force HTTPS behind Hostinger / Cloudflare proxy
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Preserve Authorization & XSRF headers for Laravel Sanctum Bearer tokens
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    RewriteCond %{HTTP:x-xsrf-token} .
+    RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:X-XSRF-Token}]
+
+    # Disable LiteSpeed page cache for all API endpoints
+    RewriteRule ^api(/.*)?$ - [E=Cache-Control:no-cache]
+
+    # Route Laravel API & health endpoint to Laravel front controller
+    RewriteRule ^api(/.*)?$ laravel-api.php [L,QSA]
+    RewriteRule ^up/?$ laravel-api.php [L,QSA]
+
+    # Clean URLs for static Next.js export (e.g. /privacy -> /privacy/index.html)
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{DOCUMENT_ROOT}/$1/index.html -f
+    RewriteRule ^(.+?)/?$ $1/index.html [L]
+</IfModule>

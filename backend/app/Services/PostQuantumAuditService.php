@@ -136,7 +136,7 @@ class PostQuantumAuditService
             return $this->signingKey;
         }
 
-        $configuredHex = env('FAJR_PQC_AUDIT_SEED_HEX');
+        $configuredHex = config('fajr.pqc_audit_seed_hex');
         if (is_string($configuredHex) && strlen($configuredHex) === 64 && ctype_xdigit($configuredHex)) {
             $seed = hex2bin($configuredHex);
         } else {

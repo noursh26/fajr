@@ -73,8 +73,8 @@ class DatabaseSeeder extends Seeder
         );
 
         // Local Dev Super Admin (configured via SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD — NEVER use defaults in production!)
-        $adminEmail = env('SEED_ADMIN_EMAIL', 'admin@example.com');
-        $adminPassword = env('SEED_ADMIN_PASSWORD') ?: 'ChangeMeLocal123!';
+        $adminEmail = (string) config('fajr.seed_admin.email', 'admin@example.com');
+        $adminPassword = (string) (config('fajr.seed_admin.password') ?: 'ChangeMeLocal123!');
 
         $admin = User::firstOrCreate(
             ['email' => $adminEmail],
