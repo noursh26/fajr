@@ -1,6 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../core/ai/face_geometry.dart';
+import '../core/ai/face_model_spec.dart';
 import '../core/api/models.dart';
 import '../core/ble/mosque_mesh_service.dart';
 import '../core/crypto/ble_token_service.dart';
@@ -183,15 +184,19 @@ class DeviceCheckinEngine implements CheckinEngine {
   Future<(List<double>?, String?)> _ownFace() async =>
       (await crypto.readSelfFaceCentroid(), await _storage.read(key: _faceModelKey));
 
-  bool _geometry(String? model) => model != null && model.startsWith('mlkit_geometry');
+  /// Shown when the enrolled face was made by another recognition model: vectors of
+  /// different models cannot be compared, so the user must enrol again (once).
+  static const reEnrollMessage = 'حدّثنا نظام التعرف على الوجه — أعد تسجيل وجهك مرة واحدة من «حسابي»';
+
+  static bool _comparable(List<double> centroid, String? storedModel, FaceCapture capture) =>
+      centroid.length == capture.embedding.length && (storedModel == null || storedModel == capture.modelVersion);
 
   @override
   Future<String?> validateOwnFace(FaceCapture capture) async {
     final (centroid, model) = await _ownFace();
     if (centroid == null) return null; // no local enrolment yet
-    if (model != null && model != capture.modelVersion) return null; // cannot compare different models
-    final threshold = _geometry(capture.modelVersion) ? 0.95 : BleTokenService.selfFaceMatchThreshold;
-    return FaceGeometry.cosine(capture.embedding, centroid) >= threshold
+    if (!_comparable(centroid, model, capture)) return reEnrollMessage;
+    return FaceGeometry.cosine(capture.embedding, centroid) >= FaceModelSpec.of(capture.modelVersion).match
         ? null
         : 'لم يتطابق الوجه مع صاحب الحساب — جرّب إضاءة أوضح وأعد المحاولة';
   }
@@ -199,9 +204,9 @@ class DeviceCheckinEngine implements CheckinEngine {
   @override
   Future<String?> validatePeerFace(FaceCapture capture) async {
     final (centroid, model) = await _ownFace();
-    if (centroid == null || (model != null && model != capture.modelVersion)) return null;
-    final threshold = _geometry(capture.modelVersion) ? 0.985 : BleTokenService.selfFaceRejectThreshold;
-    return FaceGeometry.cosine(capture.embedding, centroid) >= threshold
+    // Without a comparable local enrolment the server still checks the recorder's face.
+    if (centroid == null || !_comparable(centroid, model, capture)) return null;
+    return FaceGeometry.cosine(capture.embedding, centroid) >= FaceModelSpec.of(capture.modelVersion).duplicate
         ? 'هذا وجهك أنت! وجّه الكاميرا إلى وجه صديقك'
         : null;
   }

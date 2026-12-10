@@ -356,7 +356,7 @@ class OfflineSyncController extends Controller
                     continue;
                 }
 
-                $reuseCheck = $this->crypto->checkSameDayFaceReuse($mosque->id, $fajrDate, $targetStudent->id, $probeVec);
+                $reuseCheck = $this->crypto->checkSameDayFaceReuse($mosque->id, $fajrDate, $targetStudent->id, $probeVec, $targetStudent->biometric?->model_version);
                 if ($reuseCheck['reused']) {
                     $this->consensus->slashUserTrust($actor, 'face_swap_same_day_reuse', $mosque->id);
                     $assistedResults[] = [

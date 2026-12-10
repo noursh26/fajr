@@ -323,7 +323,7 @@ class AuthController extends Controller
             return response()->json(['message' => 'بيانات بصمة الوجه غير صالحة.'], 422);
         }
 
-        $lookup = $this->crypto->identifyUserByFace($probe, CryptoEnvelopeService::FACE_UNIQUE_THRESHOLD, null, $validated['model_version'] ?? null);
+        $lookup = $this->crypto->identifyUserByFace($probe, null, null, $validated['model_version'] ?? null);
         if (! $lookup['matched'] || $lookup['user'] === null) {
             return response()->json([
                 'message' => 'لم يتم العثور على حساب مطابق لهذا الوجه — يمكنك إنشاء حساب جديد.',
@@ -390,6 +390,7 @@ class AuthController extends Controller
             'face_embedding' => ['required', 'array', 'min:64', 'max:512'],
             'face_embedding.*' => ['numeric'],
             'liveness_score' => ['required', 'numeric', 'min:0.70', 'max:1.0'],
+            'model_version' => ['nullable', 'string', 'max:48'],
         ]);
 
         $probe = array_map('floatval', $validated['face_embedding']);
@@ -399,7 +400,7 @@ class AuthController extends Controller
 
         // Scope to actor's mosque unless Super Admin
         $mosqueScope = $actor->role === User::ROLE_SUPER_ADMIN ? null : $actor->mosque_id;
-        $lookup = $this->crypto->identifyUserByFace($probe, CryptoEnvelopeService::FACE_UNIQUE_THRESHOLD, $mosqueScope);
+        $lookup = $this->crypto->identifyUserByFace($probe, null, $mosqueScope, $validated['model_version'] ?? null);
 
         if (! $lookup['matched'] || $lookup['user'] === null) {
             return response()->json([

@@ -84,16 +84,21 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
   LivenessChallenge _newChallenge() {
     final r = math.Random();
     final turn = r.nextBool() ? LivenessStep.turnLeft : LivenessStep.turnRight;
-    return switch (widget.mode) {
+    final challenge = switch (widget.mode) {
       FaceScanMode.enroll => LivenessChallenge(random: r),
       FaceScanMode.verify => LivenessChallenge(steps: [LivenessStep.center, turn, LivenessStep.blink], timeLimit: const Duration(seconds: 25)),
       FaceScanMode.peer => LivenessChallenge(steps: const [LivenessStep.center, LivenessStep.blink], timeLimit: const Duration(seconds: 25)),
     };
+    return challenge..consistencyThreshold = _consistency;
   }
+
+  /// With a learned model the face must stay the same person for the whole challenge.
+  double? get _consistency => _analyzer.spec.learned ? _analyzer.spec.consistency : null;
 
   Future<void> _start() async {
     try {
       await _analyzer.loadModels();
+      _challenge.consistencyThreshold = _consistency;
       final cameras = await availableCameras();
       if (cameras.isEmpty) throw CameraException('NoCamera', 'no camera');
       _camera = cameras.firstWhere((c) => c.lensDirection == CameraLensDirection.front, orElse: () => cameras.first);
@@ -132,7 +137,7 @@ class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObse
     _busy = true;
     try {
       final orientation = _controller?.value.deviceOrientation ?? DeviceOrientation.portraitUp;
-      final obs = await _analyzer.analyze(image, _camera!, orientation);
+      final obs = await _analyzer.analyze(image, _camera!, orientation, wantDescriptor: _challenge.wantsDescriptor);
       if (!mounted) return;
       final stepChanged = _challenge.onFrame(obs);
       if (stepChanged) HapticFeedback.selectionClick();

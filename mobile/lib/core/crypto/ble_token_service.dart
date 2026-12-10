@@ -11,8 +11,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// - Instant offline Anti-Face-Swap check against recorder's own local face centroid
 class BleTokenService {
   static const int bleSlotSeconds = 15;
-  static const double selfFaceRejectThreshold = 0.72;
-  static const double selfFaceMatchThreshold = 0.58;
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -99,21 +97,6 @@ class BleTokenService {
     if (raw == null) return null;
     final list = jsonDecode(raw) as List<dynamic>;
     return list.map((e) => (e as num).toDouble()).toList();
-  }
-
-  /// Instant offline 1:1 self-verification on the student's own phone.
-  Future<bool> verifySelfFaceOffline(List<double> liveProbe) async {
-    final centroid = await readSelfFaceCentroid();
-    if (centroid == null) return true; // Allows pilot mode before biometric enrollment
-    return cosineSimilarity(liveProbe, centroid) >= selfFaceMatchThreshold;
-  }
-
-  /// Instant offline Anti-Face-Swap Guard:
-  /// Blocks a recorder from putting their OWN face in front of the camera when checking in an absent friend!
-  Future<bool> isRecorderOwnFace(List<double> peerProbe) async {
-    final centroid = await readSelfFaceCentroid();
-    if (centroid == null) return false;
-    return cosineSimilarity(peerProbe, centroid) >= selfFaceRejectThreshold;
   }
 
   double cosineSimilarity(List<double> a, List<double> b) {

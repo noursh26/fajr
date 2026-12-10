@@ -5,22 +5,28 @@ import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
-import 'package:tflite_flutter/tflite_flutter.dart';
-
+import 'face_align.dart';
+import 'face_embedder.dart';
 import 'face_geometry.dart';
+import 'face_model_spec.dart';
 import 'frame_convert.dart';
 import 'liveness.dart';
 
 /// Turns live camera frames into [FaceObservation]s for the liveness challenge.
 ///
 /// Pipeline: CameraImage → NV21/BGRA → ML Kit (contours + eye classification)
-/// → screen-space framing, head turn and identity descriptor. When the TFLite
-/// recognition model is bundled in `assets/models/` it provides the descriptor;
-/// otherwise the on-device geometric descriptor ([FaceGeometry]) is used.
+/// → screen-space framing, head turn and identity descriptor.
+///
+/// Identity: when the SFace model is bundled (`assets/models/`), good frames are
+/// aligned on five landmarks and embedded with it (strong identity). Otherwise the
+/// on-device geometric descriptor ([FaceGeometry]) is used. Only frames that pass a
+/// quality gate (frontal, eyes open, enough resolution) produce a descriptor.
 /// Raw pixels never leave memory and are never stored.
 class FaceAnalyzer {
-  static const recognitionAsset = 'assets/models/edgeface_xxs_192.tflite';
-  static const antiSpoofAsset = 'assets/models/minifasnet_v2.tflite';
+  /// Creates the recognition model; replaceable in tests.
+  final Future<FaceEmbedder?> Function() loadEmbedder;
+
+  FaceAnalyzer({this.loadEmbedder = SFaceEmbedder.tryLoad});
 
   final FaceDetector _detector = FaceDetector(
     options: FaceDetectorOptions(
@@ -32,26 +38,19 @@ class FaceAnalyzer {
     ),
   );
 
-  Interpreter? _recognition;
-  Interpreter? _antiSpoof;
+  FaceEmbedder? _embedder;
+  bool _loaded = false;
   int consecutiveErrors = 0;
   Object? lastError;
 
-  String get modelVersion => _recognition != null ? 'edgeface_xxs_192' : FaceGeometry.modelVersion;
-  bool get hasRecognitionModel => _recognition != null;
+  String get modelVersion => _embedder?.modelVersion ?? FaceGeometry.modelVersion;
+  FaceModelSpec get spec => FaceModelSpec.of(modelVersion);
+  bool get hasRecognitionModel => _embedder != null;
 
   Future<void> loadModels() async {
-    _recognition ??= await _tryLoad(recognitionAsset);
-    _antiSpoof ??= await _tryLoad(antiSpoofAsset);
-  }
-
-  Future<Interpreter?> _tryLoad(String asset) async {
-    try {
-      await rootBundle.load(asset); // throws when the model is not bundled
-      return await Interpreter.fromAsset(asset, options: InterpreterOptions()..threads = 2);
-    } catch (_) {
-      return null;
-    }
+    if (_loaded) return;
+    _loaded = true;
+    _embedder = await loadEmbedder();
   }
 
   static const _deviceRotation = {
@@ -64,8 +63,9 @@ class FaceAnalyzer {
   Future<FaceObservation> analyze(
     CameraImage image,
     CameraDescription camera,
-    DeviceOrientation orientation,
-  ) async {
+    DeviceOrientation orientation, {
+    bool wantDescriptor = true,
+  }) async {
     try {
       final rotation = FrameConvert.rotationFor(
         isAndroid: Platform.isAndroid,
@@ -115,11 +115,22 @@ class FaceAnalyzer {
       final face = faces.first;
       final points = extractKeypoints(face);
       var descriptor = const <double>[];
-      final yawAbs = (face.headEulerAngleY ?? 0).abs();
-      if (yawAbs <= 15) {
-        if (_recognition != null && Platform.isAndroid) {
-          descriptor = _embed(bytes, image.width, image.height, rotation, face.boundingBox);
-        } else if (points != null) {
+      if (wantDescriptor &&
+          points != null &&
+          isGoodIdentityFrame(
+            yaw: face.headEulerAngleY ?? 0,
+            pitch: face.headEulerAngleX ?? 0,
+            leftEyeOpen: face.leftEyeOpenProbability,
+            rightEyeOpen: face.rightEyeOpenProbability,
+            points: points,
+          )) {
+        final embedder = _embedder;
+        if (embedder != null) {
+          final UprightRgbSource source = Platform.isAndroid
+              ? Nv21Source(bytes, image.width, image.height, rotation)
+              : Bgra8888Source(bytes, image.width, image.height, bytesPerRow, rotation);
+          descriptor = await embedder.embed(FaceAlign.alignedTensor(source, alignmentPoints(points)));
+        } else {
           descriptor = FaceGeometry.describe(points);
         }
       }
@@ -143,25 +154,31 @@ class FaceAnalyzer {
     }
   }
 
-  List<double> _embed(Uint8List nv21, int w, int h, int rotation, Rect box) {
-    final size = math.max(box.width, box.height) * 1.15;
-    final rgb = FrameConvert.cropNv21ToRgb(
-      nv21: nv21,
-      rawW: w,
-      rawH: h,
-      rotation: rotation,
-      left: box.center.dx - size / 2,
-      top: box.center.dy - size / 2,
-      size: size,
-      side: 112,
-    );
-    final output = List.generate(1, (_) => List.filled(FaceGeometry.dim, 0.0));
-    _recognition!.run(rgb.reshape([1, 112, 112, 3]), output);
-    rgb.fillRange(0, rgb.length, 0);
-    final v = output.first;
-    final n = math.sqrt(v.fold<double>(0, (s, x) => s + x * x));
-    return n == 0 ? v : v.map((x) => x / n).toList();
+  /// Quality gate for identity frames: a frontal face, eyes open, and an inter-eye
+  /// distance of at least the template's (~35 px) so the 112×112 crop is not upscaled
+  /// noise. Pure, so it is unit-tested.
+  static bool isGoodIdentityFrame({
+    required double yaw,
+    required double pitch,
+    double? leftEyeOpen,
+    double? rightEyeOpen,
+    required Map<FacePoint, P2> points,
+  }) {
+    if (yaw.abs() > 12 || pitch.abs() > 12) return false;
+    if ((leftEyeOpen ?? 1) < 0.5 || (rightEyeOpen ?? 1) < 0.5) return false;
+    final l = points[FacePoint.leftEye]!, r = points[FacePoint.rightEye]!;
+    final iod = math.sqrt(math.pow(l.x - r.x, 2) + math.pow(l.y - r.y, 2));
+    return iod >= 34;
   }
+
+  /// The five alignment landmarks (eye centres, nose tip, mouth corners), template-ordered.
+  static List<P2> alignmentPoints(Map<FacePoint, P2> p) => FaceAlign.templateOrder(
+        eyeA: p[FacePoint.leftEye]!,
+        eyeB: p[FacePoint.rightEye]!,
+        noseTip: p[FacePoint.noseTip]!,
+        mouthA: p[FacePoint.mouthLeft]!,
+        mouthB: p[FacePoint.mouthRight]!,
+      );
 
   /// Builds a screen-space observation. Pure (no ML Kit types besides Rect) so it is unit-tested.
   static FaceObservation observationFrom({
@@ -309,7 +326,6 @@ class FaceAnalyzer {
 
   Future<void> dispose() async {
     await _detector.close();
-    _recognition?.close();
-    _antiSpoof?.close();
+    await _embedder?.close();
   }
 }

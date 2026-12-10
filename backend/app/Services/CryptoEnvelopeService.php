@@ -28,19 +28,49 @@ class CryptoEnvelopeService
 
     public const GEOMETRY_MATCH_THRESHOLD = 0.95;
 
+    /**
+     * Decision thresholds per face model (cosine of L2-normalised vectors), keyed by
+     * model_version prefix. Keep in step with mobile/lib/core/ai/face_model_spec.dart.
+     *
+     * - sface_*: OpenCV Zoo SFace (Apache-2.0), flip-averaged 128-d embedding. OpenCV's
+     *   balanced LFW threshold is 0.363; enrolment and probes are averages of several
+     *   aligned frontal frames, so stricter cut-offs keep false accepts rare.
+     * - mlkit_geometry*: on-device geometric fallback, where strangers already score high.
+     *
+     * @var array<string, array{unique: float, match: float}>
+     */
+    public const FACE_MODELS = [
+        'sface_' => ['unique' => 0.48, 'match' => 0.40],
+        self::GEOMETRY_MODEL_PREFIX => ['unique' => self::GEOMETRY_UNIQUE_THRESHOLD, 'match' => self::GEOMETRY_MATCH_THRESHOLD],
+    ];
+
     public function isGeometryModel(?string $modelVersion): bool
     {
         return $modelVersion !== null && str_starts_with($modelVersion, self::GEOMETRY_MODEL_PREFIX);
     }
 
-    public function uniqueThreshold(?string $modelVersion): float
+    /** @return array{unique: float, match: float} */
+    public function faceModelThresholds(?string $modelVersion): array
     {
-        return $this->isGeometryModel($modelVersion) ? self::GEOMETRY_UNIQUE_THRESHOLD : self::FACE_UNIQUE_THRESHOLD;
+        foreach (self::FACE_MODELS as $prefix => $thresholds) {
+            if ($modelVersion !== null && str_starts_with($modelVersion, $prefix)) {
+                return $thresholds;
+            }
+        }
+
+        return ['unique' => self::FACE_UNIQUE_THRESHOLD, 'match' => self::FACE_MATCH_THRESHOLD];
     }
 
+    /** Similarity at or above which two faces are treated as the same person (another account). */
+    public function uniqueThreshold(?string $modelVersion): float
+    {
+        return $this->faceModelThresholds($modelVersion)['unique'];
+    }
+
+    /** Similarity at or above which a probe matches the account's own enrolled face. */
     public function matchThreshold(?string $modelVersion): float
     {
-        return $this->isGeometryModel($modelVersion) ? self::GEOMETRY_MATCH_THRESHOLD : self::FACE_MATCH_THRESHOLD;
+        return $this->faceModelThresholds($modelVersion)['match'];
     }
     public const MAX_MINORS_PER_GUARDIAN = 8;
 
@@ -248,8 +278,9 @@ class CryptoEnvelopeService
      */
     public function cosineSimilarity(array $a, array $b): float
     {
-        $n = min(count($a), count($b));
-        if ($n === 0) {
+        // Vectors of different lengths come from different models and are never comparable.
+        $n = count($a);
+        if ($n === 0 || $n !== count($b)) {
             return 0.0;
         }
 
@@ -355,13 +386,11 @@ class CryptoEnvelopeService
      */
     public function identifyUserByFace(
         array $probeVector,
-        float $threshold = self::FACE_UNIQUE_THRESHOLD,
+        ?float $threshold = null,
         ?int $mosqueId = null,
         ?string $modelVersion = null,
     ): array {
-        if ($modelVersion !== null) {
-            $threshold = max($threshold, $this->uniqueThreshold($modelVersion));
-        }
+        $threshold ??= $this->uniqueThreshold($modelVersion);
         $query = UserBiometric::query()
             ->when($modelVersion !== null, fn ($q) => $q->where('model_version', $modelVersion))
             ->whereHas('user', function ($q) use ($mosqueId) {
@@ -533,8 +562,9 @@ class CryptoEnvelopeService
      * @param  list<float>  $probeVector
      * @return array{reused: bool, conflict_student_id: int|null, similarity: float}
      */
-    public function checkSameDayFaceReuse(int $mosqueId, string $fajrDate, int $targetStudentId, array $probeVector): array
+    public function checkSameDayFaceReuse(int $mosqueId, string $fajrDate, int $targetStudentId, array $probeVector, ?string $modelVersion = null): array
     {
+        $threshold = $this->uniqueThreshold($modelVersion);
         $existingWitnesses = CheckinWitness::query()
             ->whereNotNull('face_probe_encrypted')
             ->whereHas('checkin', function ($q) use ($mosqueId, $fajrDate, $targetStudentId) {
@@ -548,7 +578,7 @@ class CryptoEnvelopeService
         foreach ($existingWitnesses as $w) {
             $existingVec = $this->decryptVector($w->face_probe_encrypted);
             $sim = $this->cosineSimilarity($probeVector, $existingVec);
-            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+            if ($sim >= $threshold) {
                 return [
                     'reused' => true,
                     'conflict_student_id' => $w->checkin?->student_id,
