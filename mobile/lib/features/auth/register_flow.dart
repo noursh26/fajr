@@ -815,8 +815,20 @@ class _RegistrationSuccessState extends State<RegistrationSuccess> {
                     Icon(Icons.alternate_email_rounded, color: p.accentText),
                     const SizedBox(width: Gap.sm),
                     Text('اسم المستخدم', style: t.bodyMedium),
-                    const Spacer(),
-                    Directionality(textDirection: TextDirection.ltr, child: SelectableText(widget.session.username, style: t.titleMedium)),
+                    const SizedBox(width: Gap.sm),
+                    // Long usernames (or large text settings) shrink to fit instead of overflowing.
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Directionality(
+                            textDirection: TextDirection.ltr,
+                            child: SelectableText(widget.session.username, style: t.titleMedium, maxLines: 1),
+                          ),
+                        ),
+                      ),
+                    ),
                   ]),
                 ),
               ),

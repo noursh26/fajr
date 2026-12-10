@@ -26,7 +26,10 @@ Future<void> loadAppFonts() async {
   await load('NotoSansArabic', ['assets/fonts/NotoSansArabic-Regular.ttf', 'assets/fonts/NotoSansArabic-Bold.ttf']);
   await load('NotoKufiArabic', ['assets/fonts/NotoKufiArabic-Bold.ttf']);
   // Stand-in for Android's system font, so Latin letters and symbols render as on a phone.
-  await load('Roboto', ['C:/Windows/Fonts/segoeui.ttf', 'C:/Windows/Fonts/segoeuib.ttf']);
+  // FAJR_NO_SYSTEM_FONTS=1 skips it to reproduce Linux CI, which has no such font.
+  if (Platform.environment['FAJR_NO_SYSTEM_FONTS'] != '1') {
+    await load('Roboto', ['C:/Windows/Fonts/segoeui.ttf', 'C:/Windows/Fonts/segoeuib.ttf']);
+  }
   final flutterRoot = Platform.environment['FLUTTER_ROOT'] ?? 'C:/src/flutter';
   await load('MaterialIcons', ['$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf']);
 }
