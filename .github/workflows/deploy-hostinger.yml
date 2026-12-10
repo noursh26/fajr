@@ -156,25 +156,16 @@ jobs:
       - name: Install npm dependencies
         run: npm ci --prefer-offline
 
-      - name: Export static bundle for same-origin /api/v1
+      - name: Export split Public App-Only + Isolated Hidden Admin bundle
         env:
           NEXT_STATIC_EXPORT: "true"
           NEXT_PUBLIC_API_BASE_URL: "/api/v1"
-        run: npm run build
+          ADMIN_SECRET_PATH: ${{ secrets.ADMIN_SECRET_PATH }}
+          ADMIN_GATE_KEY: ${{ secrets.ADMIN_GATE_KEY }}
+        run: node scripts/build-split.mjs
 
-      - name: Guard static bundle routes and API URL
-        run: |
-          if grep -rn "127\.0\.0\.1:8000" out/_next/static/chunks/ ; then
-            echo "ERROR: Localhost API URL leaked into production static bundle!"
-            exit 1
-          fi
-          grep -rq "/api/v1" out/_next/static/chunks/ || { echo "ERROR: Missing /api/v1 in static bundle!"; exit 1; }
-          test -f out/index.html
-          test -f out/privacy/index.html
-          test -f out/download/index.html
-
-      - name: Package static admin artifact
-        run: tar -czf ../admin-dist.tar.gz -C out .
+      - name: Package combined static artifact
+        run: tar -czf ../admin-dist.tar.gz -C dist-bundle .
 
       - name: Upload static admin artifact
         uses: actions/upload-artifact@v7
@@ -389,6 +380,7 @@ jobs:
           SSH_USER: ${{ secrets.HOSTINGER_SSH_USER }}
           APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
           PUBLIC_HTML_DIR: ${{ secrets.HOSTINGER_PUBLIC_HTML_DIR }}
+          ADMIN_GATE_KEY: ${{ secrets.ADMIN_GATE_KEY }}
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_BACKEND: ${{ needs.detect-changes.outputs.backend }}
           DEPLOY_ADMIN: ${{ needs.detect-changes.outputs.admin }}
@@ -402,7 +394,7 @@ jobs:
 
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
             "${SSH_USER}@${SSH_HOST}" \
-            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" <<'REMOTE_EOF'
+            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' ADMIN_GATE_KEY='${ADMIN_GATE_KEY}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" <<'REMOTE_EOF'
           set -euo pipefail
 
           exec 9>"/tmp/fajr-deploy.lock"
@@ -426,6 +418,13 @@ jobs:
             echo "[deploy] Updating Laravel 13 backend with PHP $($PHP_BIN -r 'echo PHP_VERSION;')..."
             cd "$APP_DIR/backend"
             test -f .env || { echo "[deploy] ERROR: missing production .env" >&2; exit 1; }
+            if [ -n "${ADMIN_GATE_KEY:-}" ]; then
+              if grep -q '^FAJR_ADMIN_GATE_KEY=' .env; then
+                sed -i "s|^FAJR_ADMIN_GATE_KEY=.*|FAJR_ADMIN_GATE_KEY=${ADMIN_GATE_KEY}|" .env
+              else
+                printf '\nFAJR_ADMIN_GATE_KEY=%s\n' "${ADMIN_GATE_KEY}" >> .env
+              fi
+            fi
             chmod 600 .env
             mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
             chmod -R 775 storage bootstrap/cache
@@ -526,9 +525,17 @@ jobs:
           ROOT_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/")
           PRIVACY_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/privacy/")
           DOWNLOAD_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/download/")
+          MOSQUES_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/api/v1/auth/mosques")
+          PROBE_ADMIN_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/admin/")
+          PROBE_LOGIN_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/login/")
+          PROBE_API_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/api/v1/admin/overview")
           test "$ROOT_CODE" -eq 200
           test "$PRIVACY_CODE" -eq 200
           test "$DOWNLOAD_CODE" -eq 200
+          test "$MOSQUES_CODE" -eq 200
+          test "$PROBE_ADMIN_CODE" -eq 404
+          test "$PROBE_LOGIN_CODE" -eq 404
+          test "$PROBE_API_CODE" -eq 404
 
           MANIFEST=$(curl -fsS --max-time 15 "${BASE_URL}/downloads/release.json")
           VERSION_NAME=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["version_name"])')

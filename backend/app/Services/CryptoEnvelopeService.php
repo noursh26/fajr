@@ -16,6 +16,7 @@ class CryptoEnvelopeService
     public const BLE_SLOT_SECONDS = 15;
     public const FACE_UNIQUE_THRESHOLD = 0.72;
     public const FACE_MATCH_THRESHOLD = 0.58;
+    public const MAX_MINORS_PER_GUARDIAN = 8;
 
     /**
      * Generate the 16-byte (128-bit) cross-platform Rotating BLE Service UUID.
@@ -243,6 +244,220 @@ class CryptoEnvelopeService
         }
 
         return round($dot / (sqrt($normA) * sqrt($normB)), 4);
+    }
+
+    /**
+     * Validate that a face embedding vector is non-degenerate (non-zero norm & non-constant variance).
+     *
+     * @param  list<float>  $vector
+     */
+    public function isValidFaceVector(array $vector): bool
+    {
+        $n = count($vector);
+        if ($n < 64 || $n > 512) {
+            return false;
+        }
+
+        $sum = 0.0;
+        $sumSq = 0.0;
+        foreach ($vector as $v) {
+            if (! is_finite($v)) {
+                return false;
+            }
+            $sum += $v;
+            $sumSq += $v * $v;
+        }
+
+        $norm = sqrt($sumSq);
+        if ($norm < 1e-4) {
+            return false;
+        }
+
+        $mean = $sum / $n;
+        $variance = ($sumSq / $n) - ($mean * $mean);
+
+        return $variance > 1e-6;
+    }
+
+    /**
+     * System-wide Anti-Duplicate-Face Guard (1:N Global Uniqueness across ALL mosques):
+     * Guarantees every newly registered or enrolled account belongs to a genuinely NEW face.
+     *
+     * @param  list<float>  $newVector
+     * @return array{unique: bool, conflict_user_id: int|null, conflict_mosque_id: int|null, similarity: float}
+     */
+    public function checkGlobalFaceUniqueness(array $newVector, ?int $excludeUserId = null): array
+    {
+        $query = UserBiometric::query()
+            ->whereHas('user', function ($q) use ($excludeUserId) {
+                $q->where('status', 'active');
+                if ($excludeUserId !== null) {
+                    $q->where('id', '!=', $excludeUserId);
+                }
+            })
+            ->with('user:id,mosque_id');
+
+        foreach ($query->cursor() as $other) {
+            $vec = $this->decryptVector($other->encrypted_centroid_aes256gcm);
+            $sim = $this->cosineSimilarity($newVector, $vec);
+            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+                return [
+                    'unique' => false,
+                    'conflict_user_id' => $other->user_id,
+                    'conflict_mosque_id' => $other->user?->mosque_id,
+                    'similarity' => $sim,
+                ];
+            }
+        }
+
+        return [
+            'unique' => true,
+            'conflict_user_id' => null,
+            'conflict_mosque_id' => null,
+            'similarity' => 0.0,
+        ];
+    }
+
+    /**
+     * Face-as-Unique-Identifier Lookup (1:N Global Match across ALL active accounts):
+     * Identifies the single unique active user whose encrypted centroid matches the live probe.
+     *
+     * @param  list<float>  $probeVector
+     * @return array{matched: bool, user: User|null, biometric_uid: string|null, similarity: float}
+     */
+    public function identifyUserByFace(
+        array $probeVector,
+        float $threshold = self::FACE_UNIQUE_THRESHOLD,
+        ?int $mosqueId = null,
+    ): array {
+        $query = UserBiometric::query()
+            ->whereHas('user', function ($q) use ($mosqueId) {
+                $q->where('status', 'active');
+                if ($mosqueId !== null) {
+                    $q->where('mosque_id', $mosqueId);
+                }
+            })
+            ->with('user');
+
+        $bestBiometric = null;
+        $bestSim = -1.0;
+
+        foreach ($query->cursor() as $bio) {
+            $vec = $this->decryptVector($bio->encrypted_centroid_aes256gcm);
+            $sim = $this->cosineSimilarity($probeVector, $vec);
+            if ($sim > $bestSim) {
+                $bestSim = $sim;
+                $bestBiometric = $bio;
+            }
+        }
+
+        if ($bestBiometric !== null && $bestSim >= $threshold && $bestBiometric->user !== null) {
+            return [
+                'matched' => true,
+                'user' => $bestBiometric->user,
+                'biometric_uid' => $bestBiometric->biometric_uid,
+                'similarity' => $bestSim,
+            ];
+        }
+
+        return [
+            'matched' => false,
+            'user' => null,
+            'biometric_uid' => null,
+            'similarity' => max(0.0, $bestSim),
+        ];
+    }
+
+    /**
+     * Guardian Face Verification for Minors (`child`, `middle`, `high`):
+     * 1. Guardian face vector must be valid & non-degenerate.
+     * 2. Guardian face MUST NOT match the minor's own face (prevents self-faking).
+     * 3. Guardian face MUST NOT belong to another registered minor account (prevents friend-faking).
+     * 4. One real parent/guardian MAY approve multiple children (up to MAX_MINORS_PER_GUARDIAN).
+     *
+     * @param  list<float>  $studentVector
+     * @param  list<float>  $guardianVector
+     * @return array{valid: bool, code: string|null, message: string|null, matched_adult_user_id: int|null, existing_minors_count: int}
+     */
+    public function validateGuardianFaceForMinor(array $studentVector, array $guardianVector): array
+    {
+        if (! $this->isValidFaceVector($guardianVector)) {
+            return [
+                'valid' => false,
+                'code' => 'INVALID_GUARDIAN_FACE',
+                'message' => 'بيانات بصمة وجه ولي الأمر غير صالحة — يرجى التصوير المباشر في إضاءة واضحة.',
+                'matched_adult_user_id' => null,
+                'existing_minors_count' => 0,
+            ];
+        }
+
+        if ($this->cosineSimilarity($studentVector, $guardianVector) >= self::FACE_UNIQUE_THRESHOLD) {
+            return [
+                'valid' => false,
+                'code' => 'GUARDIAN_FACE_SAME_AS_STUDENT',
+                'message' => 'لا يمكن استخدام نفس وجه الطالب كوجه لولي الأمر — يلزم حضور ولي الأمر أمام الكاميرا.',
+                'matched_adult_user_id' => null,
+                'existing_minors_count' => 0,
+            ];
+        }
+
+        $matchedAdultUserId = null;
+
+        // Check whether the guardian face matches any registered user (reject if minor; link if adult)
+        $usersWithFace = UserBiometric::query()
+            ->whereHas('user', fn ($q) => $q->where('status', 'active'))
+            ->with('user:id,age_group')
+            ->cursor();
+
+        foreach ($usersWithFace as $bio) {
+            $vec = $this->decryptVector($bio->encrypted_centroid_aes256gcm);
+            $sim = $this->cosineSimilarity($guardianVector, $vec);
+            if ($sim >= self::FACE_UNIQUE_THRESHOLD) {
+                if ($bio->user && $bio->user->age_group !== User::AGE_ADULT) {
+                    return [
+                        'valid' => false,
+                        'code' => 'GUARDIAN_CANNOT_BE_MINOR',
+                        'message' => 'تم رفض التوثيق: الوجه المقدّم كولي أمر يعود لحساب قاصر مسجّل — يلزم وجه ولي أمر بالغ.',
+                        'matched_adult_user_id' => null,
+                        'existing_minors_count' => 0,
+                    ];
+                }
+                $matchedAdultUserId = $bio->user_id;
+                break;
+            }
+        }
+
+        // Count how many active minors this guardian has already verified (allows families, blocks bulk abuse)
+        $existingMinors = 0;
+        $guardianRecords = UserBiometric::query()
+            ->whereNotNull('guardian_encrypted_centroid_aes256gcm')
+            ->whereHas('user', fn ($q) => $q->where('status', 'active'))
+            ->cursor();
+
+        foreach ($guardianRecords as $rec) {
+            $gVec = $this->decryptVector((string) $rec->guardian_encrypted_centroid_aes256gcm);
+            if ($this->cosineSimilarity($guardianVector, $gVec) >= self::FACE_UNIQUE_THRESHOLD) {
+                $existingMinors++;
+            }
+        }
+
+        if ($existingMinors >= self::MAX_MINORS_PER_GUARDIAN) {
+            return [
+                'valid' => false,
+                'code' => 'GUARDIAN_MINOR_LIMIT_REACHED',
+                'message' => 'تجاوز هذا الولي الحد الأقصى المسموح لتسجيل القُصَّر تلقائياً — يرجى مراجعة المشرف.',
+                'matched_adult_user_id' => $matchedAdultUserId,
+                'existing_minors_count' => $existingMinors,
+            ];
+        }
+
+        return [
+            'valid' => true,
+            'code' => null,
+            'message' => null,
+            'matched_adult_user_id' => $matchedAdultUserId,
+            'existing_minors_count' => $existingMinors,
+        ];
     }
 
     /**

@@ -21,6 +21,16 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Stealth Admin Console Cryptographic Gate Key
+    |--------------------------------------------------------------------------
+    | When non-empty (required in production), every `/api/v1/admin/*` request
+    | and Super Admin web login must present a matching `X-Fajr-Admin-Gate`
+    | header, or the server silently responds with 404 Not Found.
+    */
+    'admin_gate_key' => env('FAJR_ADMIN_GATE_KEY'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Bootstrap Super Admin Seeder Credentials
     |--------------------------------------------------------------------------
     */

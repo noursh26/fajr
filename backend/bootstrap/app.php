@@ -13,8 +13,12 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->api(prepend: [
+            \App\Http\Middleware\VerifyAdminGate::class,
+        ]);
         $middleware->alias([
             'app.check.risk' => \App\Http\Middleware\VerifyAppCheckRisk::class,
+            'admin.gate' => \App\Http\Middleware\VerifyAdminGate::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

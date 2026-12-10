@@ -20,11 +20,9 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Smartphone,
   Sparkles,
   Users,
 } from "lucide-react";
-import Link from "next/link";
 import {
   AuditChainItem,
   AuthUser,
@@ -379,58 +377,40 @@ export default function AdminShell() {
   }
 
   // ===========================================================================
-  // BRAND-KIT ARCHITECTURAL DAWN LOGIN SCREEN
+  // HIDDEN CONSOLE LOGIN SCREEN (Compact above-the-fold on mobile 390x844)
   // ===========================================================================
   if (!token || !authUser) {
     return (
-      <div className="fajr-cover-hero flex min-h-screen items-center justify-center px-5 py-10 text-[var(--ivory)]">
-        <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-10 lg:grid-cols-12">
-          {/* Editorial Dawn Copy (Right Side in RTL — over quiet stone wall) */}
-          <div className="space-y-6 lg:col-span-7">
+      <div className="fajr-cover-hero flex min-h-dvh items-center justify-center px-4 py-6 text-[var(--ivory)] sm:px-5 sm:py-10">
+        <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
+          {/* Editorial Dawn Copy (Compact on mobile so login card sits above the fold) */}
+          <div className="min-w-0 space-y-3 sm:space-y-5 lg:col-span-7">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/brand/lockup-light.png"
               alt="رجال الفجر"
-              className="h-14 w-auto object-contain sm:h-16"
+              className="h-10 w-auto object-contain sm:h-14 lg:h-16"
             />
-            <div className="text-sm font-bold text-[var(--amber)]">
-              رفقة قبل المنافسة · لوحة المشرف والإدارة
+            <div className="text-xs font-bold text-[var(--amber)] sm:text-sm">
+              بوابة الإدارة الخاصّة · وصول مقيّد
             </div>
-            <h1 className="font-display text-4xl leading-[1.35] text-[var(--ivory)] sm:text-5xl">
-              على الفجر
-              <br />
-              <span className="text-[var(--amber)]">منلتقي.</span>
+            <h1 className="font-display text-3xl leading-[1.3] text-[var(--ivory)] sm:text-5xl">
+              على الفجر <span className="text-[var(--amber)]">منلتقي.</span>
             </h1>
-            <p className="max-w-md text-base leading-8 text-[var(--muted-dark)]">
-              ضوء واحد وباب مفتوح — منصّة لمتابعة حضور صلاة الفجر بتحقق أوفلاين
-              لا مركزي، شفافية كاملة للمشرفين، وسجل تدقيق موقّع كمّياً.
+            <p className="hidden max-w-md text-base leading-8 text-[var(--ivory)]/88 lg:block">
+              إدارة المساجد والمواقيت، ضبط الثقة المطلقة، مراجعة الشفافية
+              الرقابية، وسجل التدقيق الكمّي الموقّع بـ ML-DSA-65.
             </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <Link
-                href="/download/"
-                className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--slate)] px-4 py-2.5 text-sm font-bold text-[var(--amber)] transition hover:brightness-110"
-              >
-                <Smartphone className="h-4 w-4" />
-                تحميل تطبيق أندرويد (Release APK)
-              </Link>
-              <Link
-                href="/privacy/"
-                className="inline-flex items-center gap-1.5 rounded-[14px] border border-[var(--ivory)]/15 px-4 py-2.5 text-sm font-medium text-[var(--ivory)]/80 transition hover:bg-[var(--ivory)]/10 hover:text-[var(--ivory)]"
-              >
-                سياسة الخصوصية وحماية القُصَّر
-              </Link>
-            </div>
           </div>
 
           {/* Login Card (Elevated Fajr Night Panel) */}
-          <div className="lg:col-span-5">
-            <div className="rounded-[24px] border border-[var(--ivory)]/12 bg-[var(--night)]/92 p-7 shadow-2xl backdrop-blur-md sm:p-8">
-              <div className="mb-6 space-y-1">
+          <div className="min-w-0 lg:col-span-5">
+            <div className="rounded-[24px] border border-[var(--ivory)]/14 bg-[var(--night)]/94 p-5 shadow-2xl backdrop-blur-md sm:p-8">
+              <div className="mb-5 space-y-1 sm:mb-6">
                 <div className="text-xs font-bold text-[var(--amber)]">
                   بوابة الإدارة الآمنة
                 </div>
-                <h2 className="font-display text-2xl text-[var(--ivory)]">
+                <h2 className="font-display text-xl text-[var(--ivory)] sm:text-2xl">
                   تسجيل الدخول
                 </h2>
               </div>
@@ -446,7 +426,7 @@ export default function AdminShell() {
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     placeholder="admin@fajr.nourxtech.com"
-                    className="w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-sm text-[var(--ivory)] placeholder:text-[var(--muted-dark)]/60 outline-none transition focus:border-[var(--amber)]"
+                    className="min-h-12 w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-base text-[var(--ivory)] placeholder:text-[var(--muted-dark)]/60 outline-none transition focus:border-[var(--amber)] sm:text-sm"
                     dir="ltr"
                   />
                 </div>
@@ -461,7 +441,7 @@ export default function AdminShell() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••••••"
-                    className="w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-sm text-[var(--ivory)] placeholder:text-[var(--muted-dark)]/60 outline-none transition focus:border-[var(--amber)]"
+                    className="min-h-12 w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-base text-[var(--ivory)] placeholder:text-[var(--muted-dark)]/60 outline-none transition focus:border-[var(--amber)] sm:text-sm"
                     dir="ltr"
                   />
                 </div>
@@ -475,16 +455,16 @@ export default function AdminShell() {
                 <button
                   type="submit"
                   disabled={loginLoading}
-                  className="mt-2 flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] py-3.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 active:scale-[0.99] disabled:opacity-50"
+                  className="fajr-press mt-2 flex min-h-12 w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] py-3.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 disabled:opacity-50"
                 >
-                  <KeyRound className="h-4 w-4" />
+                  <KeyRound className="h-4 w-4 shrink-0" />
                   {loginLoading ? "جارٍ التحقق..." : "دخول لوحة الإدارة"}
                 </button>
               </form>
 
-              <div className="mt-6 flex items-center justify-between border-t border-[var(--ivory)]/10 pt-4 text-xs text-[var(--muted-dark)]">
+              <div className="mt-5 flex items-center justify-between border-t border-[var(--ivory)]/10 pt-4 text-xs text-[var(--muted-dark)] sm:mt-6">
                 <span className="flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-[var(--amber)]" />
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--amber)]" />
                   توثيق ML-DSA-65 + SHA3-256
                 </span>
                 <span>Zero-Trust</span>
@@ -560,31 +540,31 @@ export default function AdminShell() {
   const activeNav = navItems.find((n) => n.id === activeTab) || navItems[0];
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--paper)] text-[var(--night)] lg:flex-row">
-      {/* Sidebar — Deep Fajr Night (#15242F) */}
-      <aside className="flex w-full flex-col justify-between bg-[var(--night)] px-5 py-5 text-[var(--ivory)] lg:w-72 lg:shrink-0 lg:px-6 lg:py-8">
+    <div className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--paper)] text-[var(--night)] lg:flex-row">
+      {/* Sidebar — Deep Fajr Night (#15242F), sticky compact header on mobile */}
+      <aside className="sticky top-0 z-30 flex w-full flex-col justify-between bg-[var(--night)] px-4 py-3.5 text-[var(--ivory)] shadow-md lg:static lg:w-72 lg:shrink-0 lg:px-6 lg:py-8 lg:shadow-none">
         <div>
           {/* Official Lockup (clear space, zero distortion/shadow) */}
           <div className="flex items-center justify-between lg:mb-10">
-            <Link href="/" className="block py-1">
+            <a href="./" className="block py-1">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src="/brand/lockup-light.png"
                 alt="رجال الفجر"
-                className="h-10 w-auto object-contain lg:h-11"
+                className="h-9 w-auto object-contain lg:h-11"
               />
-            </Link>
+            </a>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="rounded-[14px] bg-[var(--slate)] px-3.5 py-2 text-xs font-bold text-[var(--amber)] lg:hidden"
+              className="fajr-press inline-flex min-h-11 items-center justify-center rounded-[14px] bg-[var(--slate)] px-4 py-2 text-xs font-bold text-[var(--amber)] lg:hidden"
             >
               {mobileMenuOpen ? "إغلاق" : "القائمة"}
             </button>
           </div>
 
           <nav
-            className={`mt-5 space-y-1.5 lg:mt-0 lg:block ${
+            className={`mt-4 space-y-1.5 lg:mt-0 lg:block ${
               mobileMenuOpen ? "block" : "hidden"
             }`}
           >
@@ -598,7 +578,7 @@ export default function AdminShell() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-[18px] px-4 py-3 text-sm transition ${
+                  className={`flex min-h-11 w-full items-center justify-between rounded-[18px] px-4 py-3 text-sm transition ${
                     active
                       ? "bg-[var(--slate)] font-bold text-[var(--amber)]"
                       : "font-medium text-[var(--ivory)]/80 hover:bg-[var(--slate)]/55 hover:text-[var(--ivory)]"
@@ -623,13 +603,13 @@ export default function AdminShell() {
 
         {/* Sidebar Footer */}
         <div
-          className={`mt-6 space-y-4 border-t border-[var(--ivory)]/10 pt-5 lg:mt-8 lg:block ${
+          className={`mt-5 space-y-4 border-t border-[var(--ivory)]/10 pt-4 lg:mt-8 lg:block lg:pt-5 ${
             mobileMenuOpen ? "block" : "hidden"
           }`}
         >
           <div className="rounded-[18px] bg-[var(--slate)] p-4">
             <div className="flex items-center gap-2 text-xs font-bold text-[var(--present)]">
-              <Lock className="h-3.5 w-3.5" />
+              <Lock className="h-3.5 w-3.5 shrink-0" />
               سلسلة ML-DSA-65 الكمّية
             </div>
             <p className="mt-1 text-[11px] text-[var(--muted-dark)]">
@@ -639,31 +619,19 @@ export default function AdminShell() {
             </p>
           </div>
 
-          <div className="flex items-center justify-between px-1">
-            <div className="space-y-1">
-              <div className="text-xs font-bold text-[var(--ivory)]">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="min-w-0 space-y-0.5">
+              <div className="truncate text-xs font-bold text-[var(--ivory)]">
                 {authUser.name}
               </div>
-              <div className="flex items-center gap-2.5">
-                <Link
-                  href="/download/"
-                  className="text-[11px] font-bold text-[var(--amber)] underline underline-offset-4 hover:text-[var(--ivory)]"
-                >
-                  تحميل APK
-                </Link>
-                <span className="text-[var(--ivory)]/25">·</span>
-                <Link
-                  href="/privacy/"
-                  className="text-[11px] text-[var(--muted-dark)] underline underline-offset-4 hover:text-[var(--ivory)]"
-                >
-                  الخصوصية
-                </Link>
+              <div className="text-[11px] text-[var(--muted-dark)]">
+                وصول إداري مقيّد · noindex
               </div>
             </div>
             <button
               type="button"
               onClick={handleLogout}
-              className="rounded-[14px] p-2 text-[var(--muted-dark)] transition hover:bg-[var(--slate)] hover:text-[var(--ivory)]"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] text-[var(--muted-dark)] transition hover:bg-[var(--slate)] hover:text-[var(--ivory)]"
               title="تسجيل الخروج"
               aria-label="تسجيل الخروج"
             >
@@ -674,17 +642,17 @@ export default function AdminShell() {
       </aside>
 
       {/* Main Warm Paper Canvas (#F4EAD8) */}
-      <main className="flex-1 px-5 py-7 sm:px-8 lg:px-12 lg:py-10">
+      <main className="min-w-0 max-w-full flex-1 overflow-x-clip px-4 py-5 sm:px-8 sm:py-7 lg:px-12 lg:py-10">
         {/* Editorial Brand Page Header */}
-        <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1">
+        <header className="mb-6 flex flex-col justify-between gap-4 sm:mb-8 sm:flex-row sm:flex-wrap sm:items-end">
+          <div className="min-w-0 space-y-1">
             <div className="text-xs font-bold text-[var(--accent-light)]">
               {activeNav.eyebrow}
             </div>
-            <h1 className="font-display text-3xl text-[var(--night)] sm:text-4xl">
+            <h1 className="font-display text-2xl text-[var(--night)] sm:text-4xl">
               {activeNav.label}
             </h1>
-            <p className="text-sm text-[var(--dusk)]">
+            <p className="text-xs leading-6 text-[var(--dusk)] sm:text-sm">
               {overview?.campaign?.name || "حملة رجال الفجر"} · نافذة التسجيل{" "}
               <strong className="text-[var(--night)]">
                 {overview?.campaign?.checkin_window_minutes || 30} دقيقة بعد الأذان
@@ -699,13 +667,13 @@ export default function AdminShell() {
           <div className="flex flex-wrap items-center gap-2.5">
             {overview?.pqc_audit_integrity && (
               <div
-                className={`fajr-pill ${
+                className={`fajr-pill !px-3 !py-1.5 !text-[11px] sm:!text-xs ${
                   overview.pqc_audit_integrity.valid
                     ? "fajr-pill-present"
                     : "fajr-pill-action"
                 }`}
               >
-                <ShieldCheck className="h-4 w-4" />
+                <ShieldCheck className="h-4 w-4 shrink-0" />
                 {overview.pqc_audit_integrity.valid
                   ? "توثيق كمّي سليم (ML-DSA-65)"
                   : "تنبيه سلامة السلسلة"}
@@ -715,7 +683,7 @@ export default function AdminShell() {
               type="button"
               onClick={() => token && loadAll(token)}
               disabled={loading}
-              className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--ivory)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-white"
+              className="fajr-press inline-flex min-h-11 items-center gap-2 rounded-[14px] bg-[var(--ivory)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-white"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               تحديث
@@ -785,19 +753,19 @@ export default function AdminShell() {
             </div>
 
             <div className="grid grid-cols-1 gap-7 xl:grid-cols-3">
-              {/* Mosque Quorum Runs — Pill Row Table */}
-              <section className="xl:col-span-2">
-                <div className="mb-3 flex items-center justify-between">
+              {/* Mosque Quorum Runs — Mobile Cards + Desktop Pill Row Table */}
+              <section className="min-w-0 xl:col-span-2">
+                <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="font-display text-lg text-[var(--night)]">
                     جولات الإجماع اللامركزي للمساجد
                   </h2>
-                  <span className="text-xs font-bold text-[var(--accent-light)]">
+                  <span className="shrink-0 text-xs font-bold text-[var(--accent-light)]">
                     Mutual BLE Graph
                   </span>
                 </div>
 
                 {overview.recent_quorums.length === 0 ? (
-                  <div className="flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--ivory)] p-6 sm:flex-row sm:items-center">
+                  <div className="flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--ivory)] p-5 sm:flex-row sm:items-center sm:p-6">
                     <div>
                       <h3 className="font-display text-base text-[var(--night)]">
                         لا توجد جولات حضور مسجّلة بعد
@@ -812,14 +780,50 @@ export default function AdminShell() {
                         setActiveTab("mosques");
                         setShowAddMosque(true);
                       }}
-                      className="shrink-0 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105"
+                      className="fajr-press min-h-11 w-full shrink-0 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
                     >
                       إضافة أول مسجد
                     </button>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="fajr-table text-sm">
+                  <>
+                    <div className="space-y-3 md:hidden">
+                      {overview.recent_quorums.map((q) => (
+                        <div key={q.id} className="space-y-2.5 rounded-[20px] bg-[var(--ivory)] p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-bold text-[var(--night)]">
+                              {q.mosque?.name || `#${q.mosque_id}`}
+                            </div>
+                            <span className="fajr-pill fajr-pill-present">
+                              {q.status === "valid"
+                                ? "تم التسجيل"
+                                : q.status === "cold_start_valid"
+                                  ? "نصاب تأسيسي"
+                                  : q.status}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--dusk)]">
+                            <span className="font-mono" dir="ltr">{q.fajr_date}</span>
+                            <span>·</span>
+                            <span className="tabular-nums font-bold text-[var(--night)]">{q.main_cluster_size} أجهزة</span>
+                            <span>·</span>
+                            <span className="tabular-nums font-mono font-bold text-[var(--night)]">ثقة {q.cumulative_trust.toFixed(2)}</span>
+                          </div>
+                          {(q.has_absolute_anchor || q.sybil_islands_rejected > 0) && (
+                            <div className="flex flex-wrap gap-2">
+                              {q.has_absolute_anchor && (
+                                <span className="fajr-pill fajr-pill-pending !py-0.5 !text-[11px]">ثقة مطلقة</span>
+                              )}
+                              {q.sybil_islands_rejected > 0 && (
+                                <span className="fajr-pill fajr-pill-action !py-0.5 !text-[11px]">{q.sybil_islands_rejected} معزولة</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="fajr-table text-sm">
                       <thead>
                         <tr>
                           <th>المسجد</th>
@@ -873,11 +877,12 @@ export default function AdminShell() {
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </section>
 
               {/* Mosque Commitment Summary */}
-              <section>
+              <section className="min-w-0">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="font-display text-lg text-[var(--night)]">
                     التزام المساجد
@@ -933,7 +938,7 @@ export default function AdminShell() {
         {/* ================================================================= */}
         {activeTab === "checkins" && (
           <div className="grid grid-cols-1 gap-7 xl:grid-cols-3">
-            <section className="xl:col-span-2">
+            <section className="min-w-0 xl:col-span-2">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg text-[var(--night)]">
                   سجلات الحضور الحية
@@ -941,7 +946,7 @@ export default function AdminShell() {
                 <button
                   type="button"
                   onClick={() => token && fajrApi.downloadAttendanceCsv(token)}
-                  className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--night)] px-4 py-2 text-xs font-bold text-[var(--ivory)] transition hover:bg-[var(--slate)]"
+                  className="fajr-press inline-flex min-h-11 items-center gap-2 rounded-[14px] bg-[var(--night)] px-4 py-2 text-xs font-bold text-[var(--ivory)] transition hover:bg-[var(--slate)]"
                 >
                   <Download className="h-3.5 w-3.5 text-[var(--amber)]" />
                   تصدير Excel (CSV)
@@ -953,8 +958,34 @@ export default function AdminShell() {
                   لا توجد سجلات حضور مسجّلة حتى الآن.
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="fajr-table text-sm">
+                <>
+                  <div className="space-y-3 md:hidden">
+                    {checkins.map((c) => {
+                      const st = checkinStatusMeta(c.status);
+                      return (
+                        <div key={c.id} className="space-y-2.5 rounded-[20px] bg-[var(--ivory)] p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-[var(--night)]">{c.student?.name || `#${c.id}`}</div>
+                              <div className="text-xs text-[var(--dusk)]">
+                                {ageLabel(c.student?.age_group || "child")} · {c.checked_in_mosque?.name || "—"}
+                              </div>
+                            </div>
+                            <span className={`fajr-pill ${st.pillClass}`}>{st.label}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-xs">
+                            <span className="text-[var(--dusk)]">{methodLabel(c.primary_method)} · <span dir="ltr" className="font-mono">{c.fajr_date}</span></span>
+                            <div className="flex items-center gap-2">
+                              <span className="tabular-nums font-mono font-bold text-[var(--night)]">{Math.round(c.confidence_score * 100)}%</span>
+                              <span className="tabular-nums font-mono font-bold text-[var(--emerald)]">+{c.points_awarded}</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="hidden overflow-x-auto md:block">
+                    <table className="fajr-table text-sm">
                     <thead>
                       <tr>
                         <th>الطالب</th>
@@ -1009,10 +1040,11 @@ export default function AdminShell() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </section>
 
-            <section>
+            <section className="min-w-0">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="font-display text-lg text-[var(--night)]">
                   مواظبة الطلاب
@@ -1066,22 +1098,22 @@ export default function AdminShell() {
         {/* ================================================================= */}
         {activeTab === "users" && (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute right-3.5 top-3 h-4 w-4 text-[var(--dusk)]" />
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <div className="relative w-full sm:w-64">
+                  <Search className="pointer-events-none absolute right-3.5 top-3.5 h-4 w-4 text-[var(--dusk)]" />
                   <input
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="بحث بالاسم أو الكود..."
-                    className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] py-2.5 pr-10 pl-4 text-sm text-[var(--night)] outline-none focus:border-[var(--night)]"
+                    className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] py-2.5 pr-10 pl-4 text-base text-[var(--night)] outline-none focus:border-[var(--night)] sm:text-sm"
                   />
                 </div>
                 <select
                   value={roleFilter}
                   onChange={(e) => setRoleFilter(e.target.value)}
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm font-medium text-[var(--night)] outline-none"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base font-medium text-[var(--night)] outline-none sm:w-auto sm:text-sm"
                 >
                   <option value="">كل الأدوار</option>
                   <option value="coordinator">المشرفون والمنسّقون</option>
@@ -1092,9 +1124,9 @@ export default function AdminShell() {
               <button
                 type="button"
                 onClick={() => setShowAddUser(!showAddUser)}
-                className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105"
+                className="fajr-press inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4 w-4 shrink-0" />
                 إضافة طالب / مشرف
               </button>
             </div>
@@ -1102,21 +1134,21 @@ export default function AdminShell() {
             {showAddUser && (
               <form
                 onSubmit={handleCreateUser}
-                className="grid grid-cols-1 gap-4 rounded-[24px] bg-[var(--sand-panel)] p-6 md:grid-cols-3"
+                className="grid grid-cols-1 gap-3.5 rounded-[24px] bg-[var(--sand-panel)] p-5 sm:p-6 md:grid-cols-3"
               >
                 <input
                   required
                   value={newUserName}
                   onChange={(e) => setNewUserName(e.target.value)}
                   placeholder="الاسم الكامل للطالب أو المشرف"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
                 />
                 <select
                   value={newUserRole}
                   onChange={(e) =>
                     setNewUserRole(e.target.value as "student" | "coordinator")
                   }
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
                 >
                   <option value="student">طالب</option>
                   <option value="coordinator">مشرف / منسّق (يبدأ بثقة 10%)</option>
@@ -1124,7 +1156,7 @@ export default function AdminShell() {
                 <select
                   value={newUserMosqueId}
                   onChange={(e) => setNewUserMosqueId(e.target.value)}
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
                 >
                   {mosques.length === 0 ? (
                     <option value="">أضف مسجداً أولاً من تبويب المساجد</option>
@@ -1143,7 +1175,7 @@ export default function AdminShell() {
                       e.target.value as "child" | "middle" | "high" | "adult"
                     )
                   }
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
                 >
                   <option value="child">ابتدائي (أطفال)</option>
                   <option value="middle">إعدادي</option>
@@ -1155,15 +1187,15 @@ export default function AdminShell() {
                   value={newUserPin}
                   onChange={(e) => setNewUserPin(e.target.value)}
                   placeholder="رمز PIN (4-6 أرقام)"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
                   dir="ltr"
                 />
-                <label className="flex items-center gap-2.5 text-sm font-medium text-[var(--night)]">
+                <label className="flex min-h-11 items-center gap-2.5 text-sm font-medium text-[var(--night)]">
                   <input
                     type="checkbox"
                     checked={newUserHasPhone}
                     onChange={(e) => setNewUserHasPhone(e.target.checked)}
-                    className="h-4 w-4 accent-[var(--night)]"
+                    className="h-5 w-5 accent-[var(--night)]"
                   />
                   يمتلك هاتفاً شخصياً
                 </label>
@@ -1171,14 +1203,14 @@ export default function AdminShell() {
                   <button
                     type="button"
                     onClick={() => setShowAddUser(false)}
-                    className="rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)]"
+                    className="min-h-11 flex-1 rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)] sm:flex-none"
                   >
                     إلغاء
                   </button>
                   <button
                     type="submit"
                     disabled={mosques.length === 0}
-                    className="rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)] disabled:opacity-40"
+                    className="min-h-11 flex-1 rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)] disabled:opacity-40 sm:flex-none"
                   >
                     حفظ الحساب
                   </button>
@@ -1186,7 +1218,74 @@ export default function AdminShell() {
               </form>
             )}
 
-            <div className="overflow-x-auto">
+            {/* Mobile Stacked User Cards (zero table clipping on phones) */}
+            <div className="space-y-3 md:hidden">
+              {users.map((u) => {
+                const pct = Math.round(u.effective_trust_score * 100);
+                return (
+                  <div key={u.id} className="space-y-3 rounded-[20px] bg-[var(--ivory)] p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--night)]">{u.name}</div>
+                        <div className="mt-0.5 text-xs text-[var(--dusk)]">
+                          {roleLabel(u.role)} · {ageLabel(u.age_group)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-[var(--dusk)]">
+                          كود: {u.short_code || "—"} · {u.mosque?.name || "عام"} ·{" "}
+                          {u.has_phone ? "معه هاتف" : "بلا هاتف"}
+                        </div>
+                      </div>
+                      {u.is_absolute_trusted ? (
+                        <span className="fajr-pill fajr-pill-pending shrink-0">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          ثقة مطلقة
+                        </span>
+                      ) : u.slashed_until ? (
+                        <span className="fajr-pill fajr-pill-action shrink-0">
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          بحاجة لإجراء
+                        </span>
+                      ) : (
+                        <span className="fajr-pill fajr-pill-unrecorded shrink-0">
+                          تدريجية
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--sand-panel)]">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: u.is_absolute_trusted
+                              ? "var(--amber)"
+                              : pct >= 70
+                                ? "var(--emerald)"
+                                : pct === 0
+                                  ? "var(--crimson)"
+                                  : "var(--slate)",
+                          }}
+                        />
+                      </div>
+                      <span className="tabular-nums font-mono text-xs font-bold text-[var(--night)]">
+                        {pct}%
+                      </span>
+                    </div>
+                    {u.role !== "super_admin" && (
+                      <button
+                        type="button"
+                        onClick={() => setTrustTarget(u)}
+                        className="fajr-press min-h-11 w-full rounded-[12px] bg-[var(--night)] px-4 py-2.5 text-xs font-bold text-[var(--ivory)]"
+                      >
+                        تعديل الثقة / القائمة المطلقة
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
               <table className="fajr-table text-sm">
                 <thead>
                   <tr>
@@ -1300,7 +1399,7 @@ export default function AdminShell() {
                         {c.name}
                       </div>
                       <div className="mt-0.5 font-mono text-xs text-[var(--dusk)]" dir="ltr">
-                        {c.starts_at} → {c.ends_at}
+                        {String(c.starts_at).slice(0, 10)} → {String(c.ends_at).slice(0, 10)}
                       </div>
                     </div>
                     <span className="fajr-pill fajr-pill-present">
@@ -1335,7 +1434,7 @@ export default function AdminShell() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-2.5 pt-1">
+                  <div className="flex flex-col gap-2.5 pt-1 sm:flex-row sm:flex-wrap">
                     <button
                       type="button"
                       onClick={() =>
@@ -1343,7 +1442,7 @@ export default function AdminShell() {
                           points_early: c.points_early === 5 ? 7 : 5,
                         })
                       }
-                      className="rounded-[14px] bg-[var(--paper)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-[var(--amber)]"
+                      className="fajr-press min-h-11 rounded-[14px] bg-[var(--paper)] px-4 py-2.5 text-xs font-bold text-[var(--night)] transition hover:bg-[var(--amber)]"
                     >
                       تبديل مكافأة التبكير ({c.points_early === 5 ? "5 → 7" : "7 → 5"})
                     </button>
@@ -1354,7 +1453,7 @@ export default function AdminShell() {
                           quorum_min_devices: c.quorum_min_devices === 3 ? 2 : 3,
                         })
                       }
-                      className="rounded-[14px] bg-[var(--paper)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-[var(--present)]"
+                      className="fajr-press min-h-11 rounded-[14px] bg-[var(--paper)] px-4 py-2.5 text-xs font-bold text-[var(--night)] transition hover:bg-[var(--present)]"
                     >
                       النصاب التأسيسي: {c.quorum_min_devices} أجهزة (تبديل)
                     </button>
@@ -1526,9 +1625,9 @@ export default function AdminShell() {
               <button
                 type="button"
                 onClick={() => setShowAddMosque(!showAddMosque)}
-                className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105"
+                className="fajr-press inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4 w-4 shrink-0" />
                 إضافة مسجد جديد
               </button>
             </div>
@@ -1536,28 +1635,28 @@ export default function AdminShell() {
             {showAddMosque && (
               <form
                 onSubmit={handleCreateMosque}
-                className="grid grid-cols-1 gap-4 rounded-[24px] bg-[var(--sand-panel)] p-6 md:grid-cols-3"
+                className="grid grid-cols-1 gap-3.5 rounded-[24px] bg-[var(--sand-panel)] p-5 sm:p-6 md:grid-cols-3"
               >
                 <input
                   required
                   value={newMosqueName}
                   onChange={(e) => setNewMosqueName(e.target.value)}
                   placeholder="اسم المسجد"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
                 />
                 <input
                   required
                   value={newMosqueCity}
                   onChange={(e) => setNewMosqueCity(e.target.value)}
                   placeholder="المدينة"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
                 />
                 <input
                   required
                   value={newMosqueIqamah}
                   onChange={(e) => setNewMosqueIqamah(e.target.value)}
                   placeholder="دقائق الإقامة بعد الأذان (مثلاً 20)"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
                   dir="ltr"
                 />
                 <input
@@ -1565,7 +1664,7 @@ export default function AdminShell() {
                   value={newMosqueLat}
                   onChange={(e) => setNewMosqueLat(e.target.value)}
                   placeholder="Latitude"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
                   dir="ltr"
                 />
                 <input
@@ -1573,20 +1672,20 @@ export default function AdminShell() {
                   value={newMosqueLng}
                   onChange={(e) => setNewMosqueLng(e.target.value)}
                   placeholder="Longitude"
-                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
+                  className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
                   dir="ltr"
                 />
                 <div className="flex items-center justify-end gap-2.5">
                   <button
                     type="button"
                     onClick={() => setShowAddMosque(false)}
-                    className="rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)]"
+                    className="min-h-11 flex-1 rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)] sm:flex-none"
                   >
                     إلغاء
                   </button>
                   <button
                     type="submit"
-                    className="rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)]"
+                    className="min-h-11 flex-1 rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)] sm:flex-none"
                   >
                     حفظ المسجد
                   </button>
@@ -1734,14 +1833,17 @@ export default function AdminShell() {
         {/* ================================================================= */}
         {activeTab === "audit" && (
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-[24px] bg-[var(--night)] p-6 text-[var(--ivory)]">
-              <div className="flex items-center gap-4">
-                <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-[var(--slate)] text-[var(--amber)]">
-                  <Lock className="h-6 w-6" />
+            <div className="flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--night)] p-5 text-[var(--ivory)] sm:flex-row sm:flex-wrap sm:items-center sm:p-6">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] bg-[var(--slate)] text-[var(--amber)]">
+                  <Lock className="h-5 w-5" />
                 </div>
-                <div>
-                  <h2 className="font-display text-base text-[var(--ivory)]">
-                    سجل التدقيق غير القابل للتلاعب — NIST FIPS 204 (ML-DSA-65 + SHA3-256)
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm leading-6 text-[var(--ivory)] sm:text-base">
+                    سجل التدقيق غير القابل للتلاعب{" "}
+                    <span dir="ltr" className="inline-block font-mono text-xs text-[var(--amber)]">
+                      (NIST FIPS 204 · ML-DSA-65 + SHA3-256)
+                    </span>
                   </h2>
                   <p className="mt-1 text-xs text-[var(--muted-dark)]">
                     {auditVerification?.valid
@@ -1751,7 +1853,7 @@ export default function AdminShell() {
                 </div>
               </div>
               <span
-                className={`fajr-pill ${
+                className={`fajr-pill shrink-0 ${
                   auditVerification?.valid
                     ? "fajr-pill-present"
                     : "fajr-pill-action"
@@ -1761,7 +1863,34 @@ export default function AdminShell() {
               </span>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* Mobile Stacked Audit Cards (zero horizontal overflow or clipped SHA3 hashes) */}
+            <div className="space-y-3 md:hidden">
+              {auditEntries.map((entry) => (
+                <div key={entry.id} className="space-y-2.5 rounded-[20px] bg-[var(--ivory)] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-[var(--dusk)]">#{entry.id}</span>
+                    <span className="fajr-pill fajr-pill-present font-mono !py-0.5 !text-[11px]">
+                      {entry.pqc_alg} ✓
+                    </span>
+                  </div>
+                  <div className="break-all font-mono text-xs font-bold text-[var(--night)]" dir="ltr">
+                    {entry.action}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--dusk)]">
+                    <span>المنفّذ: <strong className="text-[var(--night)]">{entry.actor?.name || "النظام"}</strong></span>
+                    <span className="font-mono text-[11px]">{new Date(entry.created_at).toLocaleString("ar-JO")}</span>
+                  </div>
+                  <code
+                    dir="ltr"
+                    className="block break-all rounded-[10px] bg-[var(--paper)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--dusk)]"
+                  >
+                    SHA3: {entry.entry_hash_sha3.slice(0, 32)}…
+                  </code>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
               <table className="fajr-table text-xs">
                 <thead>
                   <tr>

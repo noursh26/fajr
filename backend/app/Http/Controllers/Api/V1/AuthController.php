@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Mosque;
 use App\Models\User;
 use App\Models\UserBiometric;
 use App\Models\UserDevice;
@@ -10,7 +11,9 @@ use App\Services\CryptoEnvelopeService;
 use App\Services\PostQuantumAuditService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 
 class AuthController extends Controller
 {
@@ -20,7 +23,403 @@ class AuthController extends Controller
     ) {}
 
     /**
-     * Unified login for Admin Dashboard (email/username + password) OR Mobile Students (username/short_code + PIN).
+     * Public minimal list of active mosques for self-registration picker inside the mobile app.
+     */
+    public function publicMosques(): JsonResponse
+    {
+        $mosques = Mosque::query()
+            ->where('status', 'active')
+            ->orderBy('name')
+            ->get(['id', 'name', 'city']);
+
+        return response()->json(['mosques' => $mosques]);
+    }
+
+    /**
+     * Self-Registration inside the Mobile App with:
+     * 1. Mandatory live face liveness & AES-256-GCM encrypted centroid stored on EVERY account
+     *    with a globally unique `biometric_uid` so the face acts as a unique identifier.
+     * 2. System-wide 1:N Anti-Duplicate-Face guard across ALL mosques & active accounts.
+     * 3. Mandatory Parent/Guardian live face verification for ALL minors (`child`, `middle`, `high`)
+     *    to prevent unauthorized / random minor account creation.
+     */
+    public function register(Request $request): JsonResponse
+    {
+        $isMinor = $request->input('age_group') !== User::AGE_ADULT;
+
+        $rules = [
+            'name' => ['required', 'string', 'min:3', 'max:120'],
+            'username' => ['required', 'string', 'min:3', 'max:40', 'unique:users,username'],
+            'pin' => ['required', 'digits_between:4,6'],
+            'mosque_id' => ['required', 'integer', 'exists:mosques,id'],
+            'age_group' => ['required', 'in:child,middle,high,adult'],
+            'guardian_name' => [$isMinor ? 'required' : 'nullable', 'string', 'min:3', 'max:120'],
+            'guardian_phone' => ['nullable', 'string', 'max:32'],
+            'device_uid' => ['required', 'string', 'min:6', 'max:128'],
+            'platform' => ['nullable', 'in:android,ios,huawei'],
+            'sig_alg' => ['nullable', 'in:ed25519,ed25519+ml-dsa-44'],
+            'public_key_ed25519' => ['required', 'string', 'min:32'],
+            'public_key_mldsa44' => ['nullable', 'string'],
+            'face_embedding' => ['required', 'array', 'min:64', 'max:512'],
+            'face_embedding.*' => ['numeric'],
+            'liveness_score' => ['required', 'numeric', 'min:0.70', 'max:1.0'],
+            'biometric_consent' => ['required', 'accepted'],
+            'model_version' => ['nullable', 'string', 'max:48'],
+            // Mandatory Guardian Live Face for Minors (< 18)
+            'guardian_face_embedding' => [$isMinor ? 'required' : 'nullable', 'array', 'min:64', 'max:512'],
+            'guardian_face_embedding.*' => ['numeric'],
+            'guardian_liveness_score' => [$isMinor ? 'required' : 'nullable', 'numeric', 'min:0.70', 'max:1.0'],
+        ];
+
+        $validated = $request->validate($rules, [
+            'username.unique' => 'اسم المستخدم مستخدم مسبقاً، اختر اسماً آخر.',
+            'liveness_score.min' => 'فشل التحقق من حيوية الوجه — يرجى التصوير المباشر بوجه حقيقي.',
+            'biometric_consent.accepted' => 'يلزم الموافقة على حفظ البصمة الرياضية المشفّرة للوجه كمعرّف فريد للحساب.',
+            'guardian_name.required' => 'يلزم إدخال اسم ولي الأمر لتوثيق حساب القاصر.',
+            'guardian_face_embedding.required' => 'يلزم التحقق الحي من وجه ولي الأمر لإنشاء حساب لقاصر ومنع الحسابات العشوائية.',
+            'guardian_liveness_score.required' => 'يلزم اجتياز فحص حيوية وجه ولي الأمر أمام الكاميرا.',
+            'guardian_liveness_score.min' => 'فشل فحص حيوية وجه ولي الأمر — يرجى تصوير ولي الأمر مباشرةً أمام الكاميرا.',
+        ]);
+
+        $mosque = Mosque::query()
+            ->where('id', $validated['mosque_id'])
+            ->where('status', 'active')
+            ->first();
+
+        if (! $mosque) {
+            return response()->json(['message' => 'المسجد المختار غير متاح حالياً.'], 422);
+        }
+
+        $vector = array_map('floatval', $validated['face_embedding']);
+        if (! $this->crypto->isValidFaceVector($vector)) {
+            return response()->json([
+                'message' => 'بيانات بصمة الوجه غير صالحة، يرجى إعادة المحاولة في إضاءة واضحة.',
+                'code' => 'INVALID_FACE_EMBEDDING',
+            ], 422);
+        }
+
+        $guardianVector = null;
+        $guardianValidation = null;
+        if ($isMinor) {
+            $guardianVector = array_map('floatval', $validated['guardian_face_embedding']);
+            $guardianValidation = $this->crypto->validateGuardianFaceForMinor($vector, $guardianVector);
+
+            if (! $guardianValidation['valid']) {
+                $status = match ($guardianValidation['code']) {
+                    'GUARDIAN_CANNOT_BE_MINOR' => 409,
+                    'GUARDIAN_MINOR_LIMIT_REACHED' => 429,
+                    default => 422,
+                };
+
+                $this->audit->record(
+                    action: 'minor_guardian_verification_rejected',
+                    payload: [
+                        'attempted_username' => strtolower(trim($validated['username'])),
+                        'mosque_id' => $mosque->id,
+                        'age_group' => $validated['age_group'],
+                        'reason_code' => $guardianValidation['code'],
+                    ],
+                    actorId: null,
+                    mosqueId: $mosque->id,
+                    subjectType: 'registration',
+                    subjectId: null,
+                    ipAddress: $request->ip(),
+                );
+
+                return response()->json([
+                    'message' => $guardianValidation['message'],
+                    'code' => $guardianValidation['code'],
+                ], $status);
+            }
+        }
+
+        // Prevent one physical device from creating multiple sockpuppet accounts
+        $existingDevice = UserDevice::query()
+            ->where('device_uid', $validated['device_uid'])
+            ->where('is_active', true)
+            ->whereHas('user', fn ($q) => $q->where('status', 'active'))
+            ->first();
+
+        if ($existingDevice) {
+            return response()->json([
+                'message' => 'هذا الجهاز مرتبط مسبقاً بحساب نشط — يرجى تسجيل الدخول بدلاً من إنشاء حساب جديد.',
+                'code' => 'DEVICE_ALREADY_REGISTERED',
+            ], 409);
+        }
+
+        // Global 1:N Anti-Duplicate-Face Check across ALL mosques & active users
+        $uniqueness = $this->crypto->checkGlobalFaceUniqueness($vector);
+        if (! $uniqueness['unique']) {
+            $this->audit->record(
+                action: 'duplicate_face_registration_blocked',
+                payload: [
+                    'attempted_username' => strtolower(trim($validated['username'])),
+                    'attempted_mosque_id' => $mosque->id,
+                    'conflict_user_id' => $uniqueness['conflict_user_id'],
+                    'conflict_mosque_id' => $uniqueness['conflict_mosque_id'],
+                    'similarity' => $uniqueness['similarity'],
+                ],
+                actorId: null,
+                mosqueId: $mosque->id,
+                subjectType: 'registration',
+                subjectId: $uniqueness['conflict_user_id'],
+                ipAddress: $request->ip(),
+            );
+
+            return response()->json([
+                'message' => 'تم رفض إنشاء الحساب: هذا الوجه مسجّل بالفعل لحساب آخر في النظام — لا يُسمح بتكرار الحسابات لنفس الشخص.',
+                'code' => 'DUPLICATE_FACE_REGISTERED',
+            ], 409);
+        }
+
+        $bleSeedHex = $this->crypto->generateDeviceBleSeed();
+        $biometricUid = (string) Str::uuid();
+
+        /** @var User $user */
+        $user = DB::transaction(function () use (
+            $validated,
+            $mosque,
+            $vector,
+            $guardianVector,
+            $isMinor,
+            $bleSeedHex,
+            $biometricUid,
+        ) {
+            $shortCode = $this->generateUniqueShortCode($mosque->id);
+
+            $created = User::create([
+                'name' => trim($validated['name']),
+                'username' => strtolower(trim($validated['username'])),
+                'short_code' => $shortCode,
+                'role' => User::ROLE_STUDENT,
+                'mosque_id' => $mosque->id,
+                'pin_hash' => Hash::make($validated['pin']),
+                'age_group' => $validated['age_group'],
+                'has_phone' => true,
+                'trust_score' => 0.1000, // Strict Zero-Trust initial score
+                'is_absolute_trusted' => false,
+                'guardian_phone' => $validated['guardian_phone'] ?? null,
+                'parental_consent_at' => now()->utc(),
+                'status' => 'active',
+            ]);
+
+            UserBiometric::create([
+                'user_id' => $created->id,
+                'biometric_uid' => $biometricUid,
+                'encrypted_centroid_aes256gcm' => $this->crypto->encryptVector($vector),
+                'vector_dim' => count($vector),
+                'model_version' => $validated['model_version'] ?? 'edgeface_xxs_v1',
+                'enrolled_samples' => 1,
+                'guardian_name' => $isMinor ? trim((string) $validated['guardian_name']) : null,
+                'guardian_encrypted_centroid_aes256gcm' => ($isMinor && $guardianVector !== null)
+                    ? $this->crypto->encryptVector($guardianVector)
+                    : null,
+                'guardian_liveness_score' => $isMinor ? (float) $validated['guardian_liveness_score'] : null,
+                'guardian_verified_at' => $isMinor ? now()->utc() : null,
+                'enrolled_at' => now()->utc(),
+                'expires_at' => now()->utc()->addYears(10),
+            ]);
+
+            UserDevice::updateOrCreate(
+                ['device_uid' => $validated['device_uid']],
+                [
+                    'user_id' => $created->id,
+                    'platform' => $validated['platform'] ?? 'android',
+                    'sig_alg' => $validated['sig_alg'] ?? 'ed25519',
+                    'public_key_ed25519' => $validated['public_key_ed25519'],
+                    'public_key_mldsa44' => $validated['public_key_mldsa44'] ?? null,
+                    'ble_ephemeral_seed_encrypted' => $this->crypto->encryptSeed($bleSeedHex),
+                    'last_synced_at' => now()->utc(),
+                    'is_active' => true,
+                ]
+            );
+
+            return $created;
+        });
+
+        $this->audit->record(
+            action: $isMinor ? 'minor_registered_with_guardian_face' : 'user_self_registered_unique_face',
+            payload: [
+                'user_id' => $user->id,
+                'biometric_uid' => $biometricUid,
+                'username' => $user->username,
+                'mosque_id' => $mosque->id,
+                'age_group' => $user->age_group,
+                'liveness_score' => (float) $validated['liveness_score'],
+                'guardian_verified' => $isMinor,
+                'guardian_adult_user_id' => $guardianValidation['matched_adult_user_id'] ?? null,
+            ],
+            actorId: $user->id,
+            mosqueId: $mosque->id,
+            subjectType: 'user',
+            subjectId: $user->id,
+            ipAddress: $request->ip(),
+        );
+
+        $token = $user->createToken($validated['device_uid'])->plainTextToken;
+
+        return response()->json([
+            'token' => $token,
+            'server_utc_ms' => now()->utc()->getTimestampMs(),
+            'ble_ephemeral_seed' => $bleSeedHex,
+            'mosque_name' => $mosque->name,
+            'biometric_uid' => $biometricUid,
+            'guardian_verified' => $isMinor,
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'username' => $user->username,
+                'short_code' => $user->short_code,
+                'role' => $user->role,
+                'mosque_id' => $user->mosque_id,
+                'age_group' => $user->age_group,
+                'trust_score' => $user->effectiveTrustScore(),
+                'is_absolute_trusted' => false,
+                'biometric_uid' => $biometricUid,
+            ],
+        ], 201);
+    }
+
+    /**
+     * Face-as-Unique-Identifier Login:
+     * Authenticates any registered mobile user using ONLY their live face (globally unique 1:N lookup)
+     * plus their secret PIN (2FA ownership confirmation) — no username or short code required!
+     */
+    public function faceLogin(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'face_embedding' => ['required', 'array', 'min:64', 'max:512'],
+            'face_embedding.*' => ['numeric'],
+            'liveness_score' => ['required', 'numeric', 'min:0.70', 'max:1.0'],
+            'pin' => ['required', 'digits_between:4,6'],
+            'device_uid' => ['required', 'string', 'min:6', 'max:128'],
+            'platform' => ['nullable', 'in:android,ios,huawei'],
+            'sig_alg' => ['nullable', 'in:ed25519,ed25519+ml-dsa-44'],
+            'public_key_ed25519' => ['required', 'string', 'min:32'],
+            'public_key_mldsa44' => ['nullable', 'string'],
+        ]);
+
+        $probe = array_map('floatval', $validated['face_embedding']);
+        if (! $this->crypto->isValidFaceVector($probe)) {
+            return response()->json(['message' => 'بيانات بصمة الوجه غير صالحة.'], 422);
+        }
+
+        $lookup = $this->crypto->identifyUserByFace($probe);
+        if (! $lookup['matched'] || $lookup['user'] === null) {
+            return response()->json([
+                'message' => 'لم يتم العثور على حساب مطابق لهذا الوجه — يمكنك إنشاء حساب جديد.',
+                'code' => 'FACE_NOT_FOUND',
+            ], 404);
+        }
+
+        /** @var User $user */
+        $user = $lookup['user'];
+        if (! $user->pin_hash || ! Hash::check($validated['pin'], $user->pin_hash)) {
+            return response()->json([
+                'message' => 'تم التعرّف على الوجه، لكن رمز الـ PIN غير صحيح.',
+                'code' => 'INVALID_PIN',
+            ], 401);
+        }
+
+        $bleSeedHex = $this->crypto->generateDeviceBleSeed();
+        UserDevice::updateOrCreate(
+            ['device_uid' => $validated['device_uid']],
+            [
+                'user_id' => $user->id,
+                'platform' => $validated['platform'] ?? 'android',
+                'sig_alg' => $validated['sig_alg'] ?? 'ed25519',
+                'public_key_ed25519' => $validated['public_key_ed25519'],
+                'public_key_mldsa44' => $validated['public_key_mldsa44'] ?? null,
+                'ble_ephemeral_seed_encrypted' => $this->crypto->encryptSeed($bleSeedHex),
+                'last_synced_at' => now()->utc(),
+                'is_active' => true,
+            ]
+        );
+
+        $token = $user->createToken($validated['device_uid'])->plainTextToken;
+
+        return response()->json([
+            'token' => $token,
+            'server_utc_ms' => now()->utc()->getTimestampMs(),
+            'ble_ephemeral_seed' => $bleSeedHex,
+            'biometric_uid' => $lookup['biometric_uid'],
+            'similarity' => $lookup['similarity'],
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'username' => $user->username,
+                'short_code' => $user->short_code,
+                'role' => $user->role,
+                'mosque_id' => $user->mosque_id,
+                'age_group' => $user->age_group,
+                'trust_score' => $user->effectiveTrustScore(),
+                'is_absolute_trusted' => $user->is_absolute_trusted,
+                'biometric_uid' => $lookup['biometric_uid'],
+            ],
+        ]);
+    }
+
+    /**
+     * Authenticated 1:N Face Identity Lookup (for Supervisors & Verified Peers verifying a student by face).
+     */
+    public function identifyFace(Request $request): JsonResponse
+    {
+        /** @var User $actor */
+        $actor = $request->user();
+
+        $validated = $request->validate([
+            'face_embedding' => ['required', 'array', 'min:64', 'max:512'],
+            'face_embedding.*' => ['numeric'],
+            'liveness_score' => ['required', 'numeric', 'min:0.70', 'max:1.0'],
+        ]);
+
+        $probe = array_map('floatval', $validated['face_embedding']);
+        if (! $this->crypto->isValidFaceVector($probe)) {
+            return response()->json(['message' => 'بيانات بصمة الوجه غير صالحة.'], 422);
+        }
+
+        // Scope to actor's mosque unless Super Admin
+        $mosqueScope = $actor->role === User::ROLE_SUPER_ADMIN ? null : $actor->mosque_id;
+        $lookup = $this->crypto->identifyUserByFace($probe, CryptoEnvelopeService::FACE_UNIQUE_THRESHOLD, $mosqueScope);
+
+        if (! $lookup['matched'] || $lookup['user'] === null) {
+            return response()->json([
+                'matched' => false,
+                'message' => 'لا يوجد حساب مطابق لهذا الوجه.',
+            ], 404);
+        }
+
+        $matchedUser = $lookup['user'];
+
+        return response()->json([
+            'matched' => true,
+            'biometric_uid' => $lookup['biometric_uid'],
+            'similarity' => $lookup['similarity'],
+            'user' => [
+                'id' => $matchedUser->id,
+                'name' => $matchedUser->name,
+                'short_code' => $matchedUser->short_code,
+                'mosque_id' => $matchedUser->mosque_id,
+                'age_group' => $matchedUser->age_group,
+            ],
+        ]);
+    }
+
+    private function generateUniqueShortCode(int $mosqueId): string
+    {
+        for ($i = 0; $i < 20; $i++) {
+            $code = (string) random_int(1000, 9999);
+            if (! User::where('mosque_id', $mosqueId)->where('short_code', $code)->exists()) {
+                return $code;
+            }
+        }
+
+        return (string) random_int(10000, 99999);
+    }
+
+    /**
+     * Unified login for Hidden Super Admin Console (requires X-Fajr-Admin-Gate when configured)
+     * OR Mobile Students (username/short_code + PIN).
      */
     public function login(Request $request): JsonResponse
     {
@@ -50,6 +449,15 @@ class AuthController extends Controller
 
         if (! $user || $user->status !== 'active') {
             return response()->json(['message' => 'بيانات الدخول غير صحيحة أو الحساب غير مفعّل.'], 401);
+        }
+
+        // Stealth protection: Super Admin web login requires the secret Admin Gate Key when configured
+        $adminGateKey = (string) config('fajr.admin_gate_key', '');
+        if ($user->role === User::ROLE_SUPER_ADMIN && $adminGateKey !== '') {
+            $providedGate = (string) $request->header('X-Fajr-Admin-Gate', '');
+            if ($providedGate === '' || ! hash_equals($adminGateKey, $providedGate)) {
+                return response()->json(['message' => 'بيانات الدخول غير صحيحة أو الحساب غير مفعّل.'], 401);
+            }
         }
 
         $passwordValid = ! empty($validated['password']) && $user->password && Hash::check($validated['password'], $user->password);
@@ -98,7 +506,8 @@ class AuthController extends Controller
     }
 
     /**
-     * Enroll encrypted face embedding centroid (AES-256-GCM) with 1:N Anti-Face-Swap uniqueness check.
+     * Enroll encrypted face embedding centroid (AES-256-GCM) with Global 1:N Anti-Face-Swap uniqueness check
+     * & persistent `biometric_uid` unique face identifier.
      */
     public function enrollBiometric(Request $request): JsonResponse
     {
@@ -124,35 +533,37 @@ class AuthController extends Controller
 
         if ($target->age_group === User::AGE_CHILD && empty($validated['parental_consent']) && $target->parental_consent_at === null) {
             return response()->json([
-                'message' => 'فئة الأطفال لا تتطلب بصمة وجه سحابية افتراضياً؛ يلزم توثيق موافقة ولي الأمر أو استخدام مسار الشهود.',
+                'message' => 'يلزم توثيق موافقة ولي الأمر لتسجيل البصمة الرياضية المشفّرة للطفل.',
             ], 422);
         }
 
         $vector = array_map('floatval', $validated['centroid_vector']);
+        if (! $this->crypto->isValidFaceVector($vector)) {
+            return response()->json(['message' => 'بيانات بصمة الوجه غير صالحة.'], 422);
+        }
 
-        // Anti-Face-Swap Guard #1: 1:N Uniqueness inside the same mosque
-        if ($target->mosque_id) {
-            $uniqueness = $this->crypto->checkMosqueFaceUniqueness($target->mosque_id, $target->id, $vector);
-            if (! $uniqueness['unique']) {
-                $this->audit->record(
-                    action: 'biometric_duplicate_blocked',
-                    payload: [
-                        'target_user_id' => $target->id,
-                        'conflict_user_id' => $uniqueness['conflict_user_id'],
-                        'similarity' => $uniqueness['similarity'],
-                    ],
-                    actorId: $actor->id,
-                    mosqueId: $target->mosque_id,
-                    subjectType: 'user',
-                    subjectId: $target->id,
-                    ipAddress: $request->ip(),
-                );
+        // Global 1:N Anti-Duplicate-Face Guard across ALL mosques & active users
+        $uniqueness = $this->crypto->checkGlobalFaceUniqueness($vector, $target->id);
+        if (! $uniqueness['unique']) {
+            $this->audit->record(
+                action: 'biometric_duplicate_blocked',
+                payload: [
+                    'target_user_id' => $target->id,
+                    'conflict_user_id' => $uniqueness['conflict_user_id'],
+                    'conflict_mosque_id' => $uniqueness['conflict_mosque_id'],
+                    'similarity' => $uniqueness['similarity'],
+                ],
+                actorId: $actor->id,
+                mosqueId: $target->mosque_id,
+                subjectType: 'user',
+                subjectId: $target->id,
+                ipAddress: $request->ip(),
+            );
 
-                return response()->json([
-                    'message' => 'تم رفض التسجيل: هذا الوجه مسجّل بالفعل لحساب آخر في نفس المسجد.',
-                    'code' => 'DUPLICATE_FACE_IN_MOSQUE',
-                ], 409);
-            }
+            return response()->json([
+                'message' => 'تم رفض التسجيل: هذا الوجه مسجّل بالفعل لحساب آخر في النظام.',
+                'code' => 'DUPLICATE_FACE_IN_MOSQUE',
+            ], 409);
         }
 
         if (! empty($validated['parental_consent']) && $target->parental_consent_at === null) {
@@ -160,21 +571,26 @@ class AuthController extends Controller
             $target->save();
         }
 
+        $existing = UserBiometric::where('user_id', $target->id)->first();
+        $biometricUid = $existing?->biometric_uid ?: (string) Str::uuid();
+
         $biometric = UserBiometric::updateOrCreate(
             ['user_id' => $target->id],
             [
+                'biometric_uid' => $biometricUid,
                 'encrypted_centroid_aes256gcm' => $this->crypto->encryptVector($vector),
                 'vector_dim' => count($vector),
                 'model_version' => $validated['model_version'] ?? 'edgeface_xxs_v1',
                 'enrolled_samples' => $validated['enrolled_samples'] ?? 3,
                 'enrolled_at' => now()->utc(),
-                'expires_at' => now()->utc()->addMonths(6),
+                'expires_at' => now()->utc()->addYears(10),
             ]
         );
 
         return response()->json([
             'enrolled' => true,
             'user_id' => $target->id,
+            'biometric_uid' => $biometric->biometric_uid,
             'expires_at' => $biometric->expires_at->toIso8601String(),
         ]);
     }

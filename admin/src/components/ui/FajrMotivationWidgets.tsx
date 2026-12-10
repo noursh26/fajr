@@ -164,59 +164,61 @@ export function DawnMotivationBanner({
   return (
     <section
       data-slot="dawn-motivation-banner"
-      className={`fajr-lantern-banner relative overflow-hidden rounded-[24px] p-6 text-[var(--ivory)] sm:p-7 ${className}`}
+      className={`fajr-lantern-banner relative overflow-hidden rounded-[24px] p-5 text-[var(--ivory)] sm:p-7 ${className}`}
     >
-      <div className="flex flex-col justify-between gap-6 md:flex-row md:items-center">
-        <div className="max-w-xl space-y-3">
-          <div className="inline-flex items-center gap-2 rounded-full bg-[var(--slate)]/90 px-3.5 py-1 text-xs font-bold text-[var(--amber)]">
-            <span className="relative flex h-2 w-2">
+      <div className="flex flex-col justify-between gap-5 md:flex-row md:items-center md:gap-6">
+        <div className="min-w-0 max-w-xl space-y-3">
+          <div className="inline-flex flex-wrap items-center gap-2 rounded-full bg-[var(--slate)]/95 px-3 py-1.5 text-[11px] font-bold leading-4 text-[var(--amber)] sm:px-3.5 sm:text-xs">
+            <span className="relative flex h-2 w-2 shrink-0">
               <span className="fajr-pulse-ring absolute inline-flex h-full w-full rounded-full bg-[var(--amber)]" />
               <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--amber)]" />
             </span>
-            نظام التحفيز الأخلاقي · رفقة قبل المنافسة
+            <span>نظام التحفيز الأخلاقي · رفقة قبل المنافسة</span>
           </div>
 
           <h2 className="font-display text-2xl leading-snug text-[var(--ivory)] sm:text-3xl">
             على الفجر <span className="text-[var(--amber)]">منلتقي.</span>
           </h2>
-          <p className="text-sm leading-7 text-[var(--muted-dark)]">
+          <p className="text-sm leading-7 text-[var(--ivory)]/88">
             {campaignName} — نُكافئ التبكير والرفقة ونحمي استمرارية الطالب بأعذار
             المرض والسفر دون إحراج أو مقارنة علنية مؤذية.
           </p>
 
           <div className="flex flex-wrap gap-2 pt-1">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/80 px-3 py-1.5 text-xs font-bold text-[var(--present)]">
-              <Flame className="h-3.5 w-3.5" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/85 px-3 py-1.5 text-xs font-bold text-[var(--present)]">
+              <Flame className="h-3.5 w-3.5 shrink-0" />
               +{pointsBase} حضور
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/80 px-3 py-1.5 text-xs font-bold text-[var(--amber)]">
-              <Sparkles className="h-3.5 w-3.5" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/85 px-3 py-1.5 text-xs font-bold text-[var(--amber)]">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               +{pointsEarly} تبكير قبل الإقامة
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/80 px-3 py-1.5 text-xs font-bold text-[var(--ivory)]">
-              <HeartHandshake className="h-3.5 w-3.5 text-[var(--amber)]" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/85 px-3 py-1.5 text-xs font-bold text-[var(--ivory)]">
+              <HeartHandshake className="h-3.5 w-3.5 shrink-0 text-[var(--amber)]" />
               +{pointsHelper} رفيق لطالب بلا هاتف
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/80 px-3 py-1.5 text-xs font-bold text-[var(--muted-dark)]">
-              <Shield className="h-3.5 w-3.5 text-[var(--present)]" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--night)]/85 px-3 py-1.5 text-xs font-bold text-[var(--muted-dark)]">
+              <Shield className="h-3.5 w-3.5 shrink-0 text-[var(--present)]" />
               {maxFreezes} درع عذر/شهر
             </span>
           </div>
         </div>
 
         {/* Visual Closure Ring */}
-        <div className="flex items-center gap-4 self-start rounded-[20px] border border-[var(--ivory)]/12 bg-[var(--night)]/80 p-4 backdrop-blur-sm md:self-center">
+        <div className="flex w-full items-center justify-between gap-4 rounded-[20px] border border-[var(--ivory)]/14 bg-[var(--night)]/86 p-4 backdrop-blur-sm md:w-auto md:shrink-0 md:justify-start">
           <DawnProgressRing
             progress={ratio}
+            size={78}
             label={`${pct}%`}
             sublabel="حضور اليوم"
+            className="shrink-0"
           />
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--amber)]">
-              <Award className="h-4 w-4" />
-              5 مراتب تحفيزية
+              <Award className="h-4 w-4 shrink-0" />
+              <span>5 مراتب تحفيزية</span>
             </div>
-            <div className="text-xs text-[var(--ivory)]">
+            <div className="text-xs font-semibold text-[var(--ivory)]">
               بداية النور ← حارس الفجر
             </div>
             <div className="tabular-nums text-[11px] text-[var(--muted-dark)]">

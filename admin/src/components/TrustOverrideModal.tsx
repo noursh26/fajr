@@ -59,21 +59,21 @@ export default function TrustOverrideModal({
       aria-modal="true"
       aria-labelledby="trust-modal-title"
     >
-      <div className="fajr-modal-enter w-full max-w-lg overflow-hidden rounded-[24px] bg-[var(--paper)] shadow-2xl">
+      <div className="fajr-modal-enter flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-[24px] bg-[var(--paper)] shadow-2xl">
         {/* Night Brand Header */}
-        <div className="flex items-center justify-between bg-[var(--night)] px-6 py-5 text-[var(--ivory)]">
-          <div className="flex items-center gap-3.5">
+        <div className="flex shrink-0 items-center justify-between bg-[var(--night)] px-5 py-4 text-[var(--ivory)] sm:px-6 sm:py-5">
+          <div className="flex min-w-0 items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/brand/symbol-light.png"
               alt="رجال الفجر"
-              className="h-9 w-9 object-contain"
+              className="h-9 w-9 shrink-0 object-contain"
             />
-            <div>
-              <h2 id="trust-modal-title" className="text-base font-bold text-[var(--ivory)]">
+            <div className="min-w-0">
+              <h2 id="trust-modal-title" className="truncate text-base font-bold text-[var(--ivory)]">
                 إدارة الموثوقية والقائمة المطلقة
               </h2>
-              <p className="mt-0.5 text-xs text-[var(--muted-dark)]">
+              <p className="mt-0.5 truncate text-xs text-[var(--muted-dark)]">
                 {user.name} · {user.mosque?.name || "غير محدد"}
               </p>
             </div>
@@ -81,14 +81,14 @@ export default function TrustOverrideModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-[14px] p-2 text-[var(--muted-dark)] transition hover:bg-[var(--slate)] hover:text-[var(--ivory)]"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] text-[var(--muted-dark)] transition hover:bg-[var(--slate)] hover:text-[var(--ivory)]"
             aria-label="إغلاق"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5 p-6">
+        <form onSubmit={handleSubmit} className="space-y-5 overflow-y-auto p-5 sm:p-6">
           {/* Absolute Trust Root Anchor Switch */}
           <label className="flex cursor-pointer items-start gap-3.5 rounded-[18px] bg-[var(--ivory)] p-4 transition hover:bg-[#fff8ea]">
             <input
@@ -163,7 +163,7 @@ export default function TrustOverrideModal({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="مثال: تزكية إمام المسجد كمشرف موثوق مطلقاً للحملة..."
-              className="w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-3 text-sm text-[var(--night)] outline-none focus:border-[var(--night)]"
+              className="w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-3 text-base text-[var(--night)] outline-none focus:border-[var(--night)] sm:text-sm"
             />
           </div>
 
@@ -173,23 +173,23 @@ export default function TrustOverrideModal({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div className="flex flex-col items-stretch justify-between gap-3 pt-2 sm:flex-row sm:items-center">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--dusk)]">
-              <Lock className="h-3.5 w-3.5 text-[var(--accent-light)]" />
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--accent-light)]" />
               توقيع ما بعد كمّي فوري (ML-DSA-65)
             </div>
             <div className="flex gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-[14px] bg-[var(--sand-panel)] px-4 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-95"
+                className="min-h-11 flex-1 rounded-[14px] bg-[var(--sand-panel)] px-4 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-95 sm:flex-none"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 disabled:opacity-50"
+                className="min-h-11 flex-1 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 disabled:opacity-50 sm:flex-none"
               >
                 {saving ? "جارٍ التوقيع والحفظ..." : "اعتماد وتوقيع"}
               </button>

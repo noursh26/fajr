@@ -16,6 +16,8 @@
 # next.js
 /.next/
 /out/
+/dist-bundle/
+/.app-public-backup/
 
 # production
 /build

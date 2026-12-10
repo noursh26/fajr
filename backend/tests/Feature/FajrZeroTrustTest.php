@@ -170,7 +170,10 @@ class FajrZeroTrustTest extends TestCase
         [$s1] = $this->createUserWithDevice('أحمد');
         [$s2] = $this->createUserWithDevice('عمر');
 
-        $vecA = array_fill(0, 64, 0.125); // Unit L2 vector
+        $vecA = [];
+        for ($i = 0; $i < 64; $i++) {
+            $vecA[] = round(sin(($i + 1) * 0.73) / 6.0, 6);
+        }
 
         // s1 enrolls face A -> succeeds
         $this->actingAs($s1, 'sanctum')->postJson('/api/v1/auth/biometric/enroll', [

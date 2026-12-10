@@ -1,5 +1,6 @@
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+const ADMIN_GATE_KEY = process.env.NEXT_PUBLIC_ADMIN_GATE_KEY || "";
 
 export interface AuthUser {
   id: number;
@@ -221,6 +222,9 @@ async function request<T>(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
+  if (ADMIN_GATE_KEY) {
+    headers["X-Fajr-Admin-Gate"] = ADMIN_GATE_KEY;
+  }
 
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
@@ -374,8 +378,14 @@ export const fajrApi = {
     ),
 
   downloadAttendanceCsv: async (token: string) => {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+    };
+    if (ADMIN_GATE_KEY) {
+      headers["X-Fajr-Admin-Gate"] = ADMIN_GATE_KEY;
+    }
     const res = await fetch(`${API_BASE}/admin/export/attendance.csv`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
     });
     if (!res.ok) throw new Error("فشل تصدير ملف الحضور.");
     const blob = await res.blob();

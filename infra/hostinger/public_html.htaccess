@@ -1,8 +1,8 @@
 # ==============================================================================
 # Fajr Men (رجال الفجر) — Hostinger LiteSpeed Unified Subdomain .htaccess
-# Serves static Next.js 16 Admin UI at /, /download/, /privacy/
-# Serves signed Android Release APK at /downloads/fajr-latest.apk
-# Routes /api/* and /up to Laravel 13 via laravel-api.php
+# Public root (/), /download/, /privacy/ serve the App-Only Public Landing.
+# Hidden Admin Console lives ONLY in an isolated secret path with noindex/no-referrer.
+# Routes /api/* and /up to Laravel 13 via laravel-api.php (protected by X-Fajr-Admin-Gate).
 # ==============================================================================
 
 Options -MultiViews -Indexes
@@ -16,8 +16,8 @@ AddType application/vnd.android.package-archive .apk
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
 
-    # Immutable cache for hashed Next.js assets
-    <FilesMatch "\.(js|css|woff2|png|jpg|svg|ico)$">
+    # Immutable cache for hashed Next.js assets & brand media
+    <FilesMatch "\.(js|css|woff2|ttf|png|jpg|svg|ico)$">
         Header set Cache-Control "public, max-age=31536000, immutable"
     </FilesMatch>
 
@@ -28,7 +28,7 @@ AddType application/vnd.android.package-archive .apk
         Header always set X-LiteSpeed-Cache-Control "no-cache"
     </FilesMatch>
 
-    # Always serve fresh release metadata JSON for /download/
+    # Always serve fresh release metadata JSON for public download page
     <Files "release.json">
         Header always set Cache-Control "no-store, no-cache, must-revalidate"
         Header always set X-LiteSpeed-Cache-Control "no-cache"
@@ -54,12 +54,18 @@ AddType application/vnd.android.package-archive .apk
     RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
     RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
-    # Preserve Authorization & XSRF headers for Laravel Sanctum Bearer tokens
+    # Return flat 404 on common admin scanner probes
+    RewriteRule ^(admin|login|dashboard|panel|console|cpanel|superadmin|wp-admin|wp-login\.php)(/.*)?$ - [R=404,L]
+
+    # Preserve Authorization, XSRF & Stealth Admin Gate headers for Laravel
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
     RewriteCond %{HTTP:x-xsrf-token} .
     RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:X-XSRF-Token}]
+
+    RewriteCond %{HTTP:X-Fajr-Admin-Gate} .
+    RewriteRule .* - [E=HTTP_X_FAJR_ADMIN_GATE:%{HTTP:X-Fajr-Admin-Gate}]
 
     # Disable LiteSpeed page cache for API and release downloads
     RewriteRule ^api(/.*)?$ - [E=Cache-Control:no-cache]

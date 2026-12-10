@@ -80,6 +80,8 @@ body {
   background-color: var(--paper);
   color: var(--night);
   font-family: "Noto Sans Arabic", system-ui, sans-serif;
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
 }
 
 h1,
@@ -95,15 +97,17 @@ h3,
   font-variant-numeric: tabular-nums;
 }
 
-/* Official Brand Kit Hero Photography Overlays (right-side dark gradient for RTL copy) */
+/* Official Brand Kit Hero Photography Overlays
+   Mobile-first (< 1024px): deep uniform vertical scrim for guaranteed AAA legibility over bright doorways.
+   Desktop (>= 1024px): asymmetric RTL gradient revealing warm architectural dawn on the left. */
 .fajr-cover-hero {
   background-color: var(--night);
   background-image:
     linear-gradient(
-      to left,
-      rgba(21, 36, 47, 0.96) 0%,
-      rgba(21, 36, 47, 0.86) 38%,
-      rgba(21, 36, 47, 0.16) 72%
+      to bottom,
+      rgba(21, 36, 47, 0.92) 0%,
+      rgba(21, 36, 47, 0.86) 55%,
+      rgba(21, 36, 47, 0.94) 100%
     ),
     url("/brand/first-light-wide.jpg");
   background-position: center;
@@ -115,10 +119,10 @@ h3,
   background-color: var(--night);
   background-image:
     linear-gradient(
-      to left,
-      rgba(21, 36, 47, 0.96) 0%,
-      rgba(21, 36, 47, 0.85) 45%,
-      rgba(21, 36, 47, 0.25) 78%
+      to bottom,
+      rgba(21, 36, 47, 0.93) 0%,
+      rgba(21, 36, 47, 0.87) 58%,
+      rgba(21, 36, 47, 0.95) 100%
     ),
     url("/brand/dawn-courtyard-hero.jpg");
   background-position: center;
@@ -130,15 +134,50 @@ h3,
   background-color: var(--night);
   background-image:
     linear-gradient(
-      to left,
-      rgba(21, 36, 47, 0.95) 0%,
-      rgba(21, 36, 47, 0.82) 52%,
-      rgba(21, 36, 47, 0.28) 85%
+      to bottom,
+      rgba(21, 36, 47, 0.93) 0%,
+      rgba(21, 36, 47, 0.86) 60%,
+      rgba(21, 36, 47, 0.94) 100%
     ),
     url("/brand/dawn-milestone-lantern.jpg");
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
+}
+
+@media (min-width: 1024px) {
+  .fajr-cover-hero {
+    background-image:
+      linear-gradient(
+        to left,
+        rgba(21, 36, 47, 0.96) 0%,
+        rgba(21, 36, 47, 0.86) 42%,
+        rgba(21, 36, 47, 0.18) 76%
+      ),
+      url("/brand/first-light-wide.jpg");
+  }
+
+  .fajr-courtyard-hero {
+    background-image:
+      linear-gradient(
+        to left,
+        rgba(21, 36, 47, 0.96) 0%,
+        rgba(21, 36, 47, 0.86) 48%,
+        rgba(21, 36, 47, 0.25) 80%
+      ),
+      url("/brand/dawn-courtyard-hero.jpg");
+  }
+
+  .fajr-lantern-banner {
+    background-image:
+      linear-gradient(
+        to left,
+        rgba(21, 36, 47, 0.95) 0%,
+        rgba(21, 36, 47, 0.84) 55%,
+        rgba(21, 36, 47, 0.28) 86%
+      ),
+      url("/brand/dawn-milestone-lantern.jpg");
+  }
 }
 
 /* Official Brand Kit Separated Pill-Row Table (matches examples/admin.png) */

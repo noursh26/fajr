@@ -112,13 +112,15 @@ jobs:
             nextjs-ci-${{ runner.os }}-${{ hashFiles('admin/package-lock.json') }}-
             nextjs-ci-${{ runner.os }}-
 
-      - name: Install & build Next.js
+      - name: Install & verify split Next.js public + admin build
         env:
           NEXT_STATIC_EXPORT: "true"
           NEXT_PUBLIC_API_BASE_URL: "/api/v1"
+          ADMIN_SECRET_PATH: "ci-preview-console-12345"
+          ADMIN_GATE_KEY: "ci-preview-gate-key"
         run: |
           npm ci --prefer-offline
-          npm run build
+          node scripts/build-split.mjs
 
   mobile-android-check:
     name: Flutter Analyze, Test & Pilot Debug APK

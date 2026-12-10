@@ -119,6 +119,7 @@ class _FajrAppState extends State<FajrApp> {
         child: _session == null
             ? LoginScreen(
                 authService: _auth,
+                crypto: _crypto,
                 onLoggedIn: (s) => setState(() => _session = s),
               )
             : _buildSignedInShell(_session!),
