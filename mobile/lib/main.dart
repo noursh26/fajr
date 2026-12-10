@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -6,6 +7,7 @@ import 'core/auth/auth_session_service.dart';
 import 'core/ble/mosque_mesh_service.dart';
 import 'core/crypto/ble_token_service.dart';
 import 'core/sync/offline_outbox_service.dart';
+import 'core/theme/fajr_brand_theme.dart';
 import 'core/time/offline_clock_service.dart';
 import 'features/auth/login_screen.dart';
 import 'features/checkin/student_home_screen.dart';
@@ -38,6 +40,14 @@ void fajrBackgroundDispatcher() {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: FajrColors.night,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
   Workmanager().initialize(fajrBackgroundDispatcher);
   Workmanager().registerPeriodicTask(
     'fajrPeriodicSync',
@@ -103,10 +113,7 @@ class _FajrAppState extends State<FajrApp> {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      theme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: const Color(0xFF0C1B2A),
-      ),
+      theme: FajrBrandTheme.darkTheme(),
       home: Directionality(
         textDirection: TextDirection.rtl,
         child: _session == null
@@ -148,34 +155,82 @@ class _FajrAppState extends State<FajrApp> {
       ),
     ];
 
+    final navLabels = <String>[
+      'اليوم',
+      'الحملة',
+      if (session.isSupervisor) 'الشفافية',
+      'حسابي',
+    ];
+
     return Scaffold(
+      backgroundColor: FajrColors.night,
       body: IndexedStack(index: _navIndex, children: pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _navIndex,
-        onDestinationSelected: (i) => setState(() => _navIndex = i),
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.mosque_outlined),
-            selectedIcon: Icon(Icons.mosque_rounded),
-            label: 'الفجر',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.emoji_events_outlined),
-            selectedIcon: Icon(Icons.emoji_events_rounded),
-            label: 'الصدارة',
-          ),
-          if (session.isSupervisor)
-            const NavigationDestination(
-              icon: Icon(Icons.verified_user_outlined),
-              selectedIcon: Icon(Icons.verified_user_rounded),
-              label: 'الشفافية',
+      // Signature Brand Kit Floating Pill Navigation Bar (matches examples/phone.png!)
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
+          child: Container(
+            height: 60,
+            decoration: BoxDecoration(
+              color: FajrColors.slate,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: FajrColors.ivory.withValues(alpha: 0.08),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
             ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded),
-            label: 'حسابي',
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: List.generate(navLabels.length, (i) {
+                final active = _navIndex == i;
+                return Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _navIndex = i);
+                    },
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          width: active ? 7 : 0,
+                          height: active ? 7 : 0,
+                          margin: EdgeInsets.only(bottom: active ? 4 : 0),
+                          decoration: const BoxDecoration(
+                            color: FajrColors.amber,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        AnimatedDefaultTextStyle(
+                          duration: const Duration(milliseconds: 180),
+                          style: TextStyle(
+                            fontFamily: 'NotoSansArabic',
+                            fontSize: 13.5,
+                            fontWeight: active ? FontWeight.w700 : FontWeight.w400,
+                            color: active
+                                ? FajrColors.amber
+                                : FajrColors.ivory.withValues(alpha: 0.8),
+                          ),
+                          child: Text(navLabels[i]),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

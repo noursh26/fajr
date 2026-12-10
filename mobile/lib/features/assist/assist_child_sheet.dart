@@ -1,16 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/crypto/ble_token_service.dart';
 import '../../core/sync/offline_outbox_service.dart';
+import '../../core/theme/fajr_brand_theme.dart';
 import '../../core/time/offline_clock_service.dart';
 import '../checkin/live_face_camera_screen.dart';
 
-/// 3-Tap Offline Elementary Kid / Phoneless Friend Check-In Sheet:
-/// - Zero printed cards needed (uses offline cached mosque roster!).
-/// - Supports BOTH:
-///   1) Instant direct confirm (for high-trust supervisors OR elementary `< 13` 2-witness flow + optional PIN)
-///   2) 1-tap Live Face Check of friend (with instant offline Anti-Face-Swap self-exclusion!)
-/// - Auto-syncs immediately upon internet reconnect.
+/// 3-Tap Offline Elementary Kid / Phoneless Friend Check-In Sheet (Brand-Kit Night/Slate UI).
 class AssistChildSheet extends StatefulWidget {
   final int mosqueId;
   final int recorderId;
@@ -86,14 +83,14 @@ class _AssistChildSheetState extends State<AssistChildSheet> {
     final target = _selected;
     if (target == null) return;
 
-    // Double-check instant offline Anti-Face-Swap Guard!
     if (capturedFaceVector != null &&
         await widget.crypto.isRecorderOwnFace(capturedFaceVector)) {
       if (!mounted) return;
+      HapticFeedback.vibrate();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('هذا وجهك أنت! يرجى توجيه الكاميرا لوجه صديقك فقط.'),
-          backgroundColor: Color(0xFFC23B3B),
+          backgroundColor: FajrColors.actionNeeded,
         ),
       );
       return;
@@ -123,15 +120,16 @@ class _AssistChildSheetState extends State<AssistChildSheet> {
       },
     );
 
+    HapticFeedback.heavyImpact();
     widget.onSaved();
     if (!mounted) return;
     Navigator.of(context).pop();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'تم تسجيل (${target.name}) أوفلاين وسيتزامن فور توفر الإنترنت ✅',
+          'جزاك الله خيراً! تم تسجيل (${target.name}) أوفلاين (+2 نقاط رفيق)',
         ),
-        backgroundColor: const Color(0xFF147A5C),
+        backgroundColor: FajrColors.present,
       ),
     );
   }
@@ -147,9 +145,9 @@ class _AssistChildSheetState extends State<AssistChildSheet> {
   Widget build(BuildContext context) {
     return Container(
       height: MediaQuery.of(context).size.height * 0.78,
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
       decoration: const BoxDecoration(
-        color: Colors.white,
+        color: FajrColors.night,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       child: Column(
@@ -160,65 +158,107 @@ class _AssistChildSheetState extends State<AssistChildSheet> {
               width: 44,
               height: 4,
               decoration: BoxDecoration(
-                color: const Color(0xFFD7D0C4),
+                color: FajrColors.ivory.withValues(alpha: 0.25),
                 borderRadius: BorderRadius.circular(4),
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           const Text(
             'تسجيل صديق / طالب ابتدائي (أوفلاين)',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            style: TextStyle(
+              fontFamily: 'NotoKufiArabic',
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              color: FajrColors.ivory,
+            ),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: _searchCtrl,
             onChanged: _loadRoster,
+            style: const TextStyle(color: FajrColors.ivory),
             decoration: InputDecoration(
               hintText: 'ابحث بالاسم أو الكود...',
-              prefixIcon: const Icon(Icons.search),
+              hintStyle: const TextStyle(color: FajrColors.mutedOnDark),
+              prefixIcon: const Icon(Icons.search_rounded, color: FajrColors.amber),
               filled: true,
-              fillColor: const Color(0xFFF6F4EF),
+              fillColor: FajrColors.slate,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
                 borderSide: BorderSide.none,
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Expanded(
             child: _results.isEmpty
                 ? const Center(
                     child: Text(
                       'لا توجد نتائج في قائمة المسجد المحفوظة.',
-                      style: TextStyle(color: Color(0xFF5A6877)),
+                      style: TextStyle(color: FajrColors.mutedOnDark),
                     ),
                   )
                 : ListView.separated(
                     itemCount: _results.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (_, i) {
                       final student = _results[i];
                       final isSelected = _selected?.id == student.id;
-                      return ListTile(
-                        selected: isSelected,
-                        selectedTileColor: const Color(0xFFE3F4EE),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      return GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _selected = student);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? FajrColors.present
+                                : FajrColors.slate,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      student.name,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        color: isSelected
+                                            ? FajrColors.night
+                                            : FajrColors.ivory,
+                                      ),
+                                    ),
+                                    Text(
+                                      student.ageGroup == 'child'
+                                          ? 'ابتدائي · بدون بطاقة ورقية'
+                                          : 'كود: ${student.shortCode ?? '—'}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isSelected
+                                            ? FajrColors.night.withValues(alpha: 0.75)
+                                            : FajrColors.mutedOnDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (isSelected)
+                                const Icon(
+                                  Icons.check_circle_rounded,
+                                  color: FajrColors.night,
+                                ),
+                            ],
+                          ),
                         ),
-                        title: Text(
-                          student.name,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          student.ageGroup == 'child'
-                              ? 'ابتدائي • بدون بطاقة ورقية'
-                              : 'كود: ${student.shortCode ?? '—'}',
-                        ),
-                        trailing: isSelected
-                            ? const Icon(Icons.check_circle, color: Color(0xFF147A5C))
-                            : null,
-                        onTap: () => setState(() => _selected = student),
                       );
                     },
                   ),
@@ -229,58 +269,75 @@ class _AssistChildSheetState extends State<AssistChildSheet> {
               controller: _pinCtrl,
               keyboardType: TextInputType.number,
               obscureText: true,
+              style: const TextStyle(color: FajrColors.ivory),
               decoration: InputDecoration(
-                hintText: 'رمز PIN الصديق (اختياري لزيادة نقاط الثقة +10%)',
+                hintText: 'رمز PIN الصديق (اختياري لزيادة نقاط الثقة)',
+                hintStyle: const TextStyle(color: FajrColors.mutedOnDark),
                 filled: true,
-                fillColor: const Color(0xFFF6F4EF),
+                fillColor: FajrColors.slate,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
                 ),
               ),
             ),
           ],
           const SizedBox(height: 12),
-          if (_selected != null && _selected!.hasBiometric && !widget.isSupervisor) ...[
-            ElevatedButton.icon(
-              onPressed: _saving ? null : _captureFriendFaceAndSubmit,
-              icon: const Icon(Icons.face_retouching_natural_rounded),
-              label: Text(
-                'تأكيد بوجه (${_selected!.name}) الحي',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF147A5C),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+          if (_selected != null &&
+              _selected!.hasBiometric &&
+              !widget.isSupervisor) ...[
+            FajrPressScale(
+              heavyHaptic: true,
+              onTap: _saving ? null : _captureFriendFaceAndSubmit,
+              child: Container(
+                height: 50,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: FajrColors.present,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'تأكيد بوجه (${_selected!.name}) الحي',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: FajrColors.night,
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: 8),
           ],
-          ElevatedButton(
-            onPressed: (_selected == null || _saving)
+          FajrPressScale(
+            heavyHaptic: true,
+            onTap: (_selected == null || _saving)
                 ? null
                 : () => _submitForSelected(),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0C1B2A),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+            child: Container(
+              height: 52,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _selected == null
+                    ? FajrColors.slate
+                    : FajrColors.amber,
+                borderRadius: BorderRadius.circular(14),
               ),
-            ),
-            child: Text(
-              _saving
-                  ? 'جاري الحفظ...'
-                  : _selected == null
-                      ? 'اختر اسم الطالب أولاً'
-                      : widget.isSupervisor
-                          ? 'تسجيل إشرافي فوري (${_selected!.name}) ✅'
-                          : 'تسجيل بالشهادة (${_selected!.name}) ✅',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              child: Text(
+                _saving
+                    ? 'جارٍ الحفظ...'
+                    : _selected == null
+                        ? 'اختر اسم الطالب أولاً'
+                        : widget.isSupervisor
+                            ? 'تسجيل إشرافي فوري (${_selected!.name})'
+                            : 'تسجيل بالشهادة (${_selected!.name})',
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                  color: _selected == null
+                      ? FajrColors.mutedOnDark
+                      : FajrColors.night,
+                ),
+              ),
             ),
           ),
         ],

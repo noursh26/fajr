@@ -1,35 +1,301 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Noto Kufi Arabic";
+  src: url("/fonts/NotoKufiArabic-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Arabic";
+  src: url("/fonts/NotoSansArabic-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Arabic";
+  src: url("/fonts/NotoSansArabic-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  --canvas: #f6f4ef;
-  --surface: #ffffff;
-  --surface-muted: #f0ece4;
-  --border: #e3ddd2;
-  --ink: #122130;
-  --ink-muted: #5a6877;
-  --fajr-night: #0c1b2a;
-  --fajr-night-elevated: #14293f;
-  --gold: #c68627;
-  --gold-soft: #f6ebd4;
-  --emerald: #147a5c;
-  --emerald-soft: #e3f4ee;
-  --crimson: #c23b3b;
-  --crimson-soft: #fceaea;
+  /* Official Fajr Men Brand Kit Tokens (brand-tokens.json + style.css) */
+  --night: #15242f;
+  --slate: #263d4a;
+  --dusk: #4f6979;
+  --amber: #f4bb70;
+  --ivory: #fff2d8;
+  --paper: #f4ead8;
+  --sand-panel: #e8dcc5;
+  --muted-dark: #bccecf;
+  --accent-light: #95521e;
+
+  /* Official Attendance Status Tokens (always paired with dark #15242F ink) */
+  --present: #b9dfcd;
+  --pending: #f4bb70;
+  --action-needed: #f7d1c6;
+  --unrecorded: #fff2d8;
+
+  /* Calibrated Motion Tokens (ui-animation & ui-motion) */
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-move: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-press: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+  --duration-celebrate: 520ms;
+
+  /* Semantic Aliases across App Components */
+  --canvas: #f4ead8;
+  --surface: #fff2d8;
+  --surface-muted: #e8dcc5;
+  --border: #dcd0b8;
+  --ink: #15242f;
+  --ink-muted: #4f6979;
+  --fajr-night: #15242f;
+  --fajr-night-elevated: #263d4a;
+  --gold: #f4bb70;
+  --gold-soft: #f4bb70;
+  --emerald: #1d5d46;
+  --emerald-soft: #b9dfcd;
+  --crimson: #8f2d21;
+  --crimson-soft: #f7d1c6;
 }
 
 @theme inline {
-  --color-background: var(--canvas);
-  --color-foreground: var(--ink);
-  --font-sans: var(--font-arabic), system-ui, sans-serif;
-  --font-mono: var(--font-mono), ui-monospace, monospace;
+  --color-background: var(--paper);
+  --color-foreground: var(--night);
+  --font-sans: "Noto Sans Arabic", system-ui, sans-serif;
+  --font-display: "Noto Kufi Arabic", "Noto Sans Arabic", system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
+html,
 body {
-  background-color: var(--canvas);
-  color: var(--ink);
-  font-family: var(--font-arabic), system-ui, sans-serif;
+  background-color: var(--paper);
+  color: var(--night);
+  font-family: "Noto Sans Arabic", system-ui, sans-serif;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: "Noto Kufi Arabic", "Noto Sans Arabic", system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Official Brand Kit Hero Photography Overlays (right-side dark gradient for RTL copy) */
+.fajr-cover-hero {
+  background-color: var(--night);
+  background-image:
+    linear-gradient(
+      to left,
+      rgba(21, 36, 47, 0.96) 0%,
+      rgba(21, 36, 47, 0.86) 38%,
+      rgba(21, 36, 47, 0.16) 72%
+    ),
+    url("/brand/first-light-wide.jpg");
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.fajr-courtyard-hero {
+  background-color: var(--night);
+  background-image:
+    linear-gradient(
+      to left,
+      rgba(21, 36, 47, 0.96) 0%,
+      rgba(21, 36, 47, 0.85) 45%,
+      rgba(21, 36, 47, 0.25) 78%
+    ),
+    url("/brand/dawn-courtyard-hero.jpg");
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.fajr-lantern-banner {
+  background-color: var(--night);
+  background-image:
+    linear-gradient(
+      to left,
+      rgba(21, 36, 47, 0.95) 0%,
+      rgba(21, 36, 47, 0.82) 52%,
+      rgba(21, 36, 47, 0.28) 85%
+    ),
+    url("/brand/dawn-milestone-lantern.jpg");
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+/* Official Brand Kit Separated Pill-Row Table (matches examples/admin.png) */
+.fajr-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 8px;
+}
+
+.fajr-table thead th {
+  padding: 6px 16px 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--dusk);
+  text-align: right;
+}
+
+.fajr-table tbody td {
+  background-color: var(--ivory);
+  padding: 13px 16px;
+  vertical-align: middle;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.fajr-table tbody tr td:first-child {
+  border-top-right-radius: 14px;
+  border-bottom-right-radius: 14px;
+}
+
+.fajr-table tbody tr td:last-child {
+  border-top-left-radius: 14px;
+  border-bottom-left-radius: 14px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .fajr-table tbody tr:hover td {
+    background-color: #fff8ea;
+  }
+}
+
+/* Official Status Pills (dark #15242F text on brand pastel/amber pills — >9:1 AAA contrast) */
+.fajr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 50px;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--night);
+  white-space: nowrap;
+}
+
+.fajr-pill-present {
+  background-color: var(--present);
+}
+
+.fajr-pill-pending {
+  background-color: var(--pending);
+}
+
+.fajr-pill-action {
+  background-color: var(--action-needed);
+}
+
+.fajr-pill-unrecorded {
+  background-color: var(--sand-panel);
+}
+
+/* Tactile Press & Subtle Motion Primitives (GPU transform/opacity only — zero transition: all) */
+.fajr-press {
+  touch-action: manipulation;
+  transition:
+    transform var(--duration-fast) var(--ease-enter),
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.fajr-press:active {
+  transition-duration: 0ms;
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .fajr-card-lift {
+    transition:
+      transform var(--duration-fast) var(--ease-enter),
+      box-shadow var(--duration-fast) var(--ease-enter);
+  }
+  .fajr-card-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 26px rgba(21, 36, 47, 0.08);
+  }
+}
+
+@keyframes fajrPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(6px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.02) translateY(-1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fajrModalEnter {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fajrPulseBeat {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 0.35;
+  }
+}
+
+.fajr-pop-in {
+  animation: fajrPopIn 320ms var(--ease-enter) both;
+}
+
+.fajr-modal-enter {
+  animation: fajrModalEnter 220ms var(--ease-enter) both;
+}
+
+.fajr-pulse-ring {
+  animation: fajrPulseBeat 2.2s var(--ease-move) infinite;
+}
+
+/* Honor user Reduced Motion preference cleanly without stripping color feedback */
+@media (prefers-reduced-motion: reduce) {
+  .fajr-pop-in,
+  .fajr-modal-enter {
+    animation: none;
+  }
+  .fajr-pulse-ring {
+    animation-play-state: paused;
+  }
+  .fajr-card-lift:hover,
+  .fajr-press:active {
+    transform: none;
+  }
 }

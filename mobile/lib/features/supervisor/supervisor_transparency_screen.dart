@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/auth/auth_session_service.dart';
+import '../../core/theme/fajr_brand_theme.dart';
 
-/// Supervisor Transparency & Co-Signing Quorum Screen:
-/// 1. Shows check-ins initiated by low-trust supervisors awaiting present co-signers (`Sum(T) >= 1.00`).
-/// 2. Shows ALL direct check-ins by other supervisors with a 1-tap "اعتراض 🚩" button for full anti-forgery transparency.
+/// Supervisor Transparency & Present Co-Signing Quorum Screen (Brand-Kit Night/Slate UI).
 class SupervisorTransparencyScreen extends StatefulWidget {
   final AuthSessionService authService;
   final String token;
@@ -39,46 +39,50 @@ class _SupervisorTransparencyScreenState
           await widget.authService.fetchSupervisorTransparencyFeed(widget.token);
       if (!mounted) return;
       setState(() {
-        _awaitingQuorum =
-            (data['awaiting_quorum'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-        _events =
-            (data['events'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+        _awaitingQuorum = (data['awaiting_quorum'] as List<dynamic>? ?? [])
+            .cast<Map<String, dynamic>>();
+        _events = (data['events'] as List<dynamic>? ?? [])
+            .cast<Map<String, dynamic>>();
       });
     } catch (_) {
-      // Offline — gracefully preserve last state
+      // Offline — preserve last state
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _coSign(int checkinId) async {
+    HapticFeedback.mediumImpact();
     try {
       final res = await widget.authService.coSignCheckin(widget.token, checkinId);
       if (!mounted) return;
+      HapticFeedback.heavyImpact();
       final approved = res['status'] == 'approved';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             approved
-                ? 'اكتمل النصاب وتم اعتماد حضور الطالب بنجاح ✅'
+                ? 'اكتمل النصاب وتم اعتماد حضور الطالب بنجاح'
                 : 'تمت إضافة نقاط ثقتك للنصاب بنجاح',
           ),
-          backgroundColor: const Color(0xFF147A5C),
+          backgroundColor: FajrColors.present,
         ),
       );
       _load();
     } catch (_) {
       if (!mounted) return;
+      HapticFeedback.vibrate();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('لا يمكن التأييد إلا إذا ثبت حضورك في المسجد اليوم.'),
-          backgroundColor: Color(0xFFC23B3B),
+          backgroundColor: FajrColors.actionNeeded,
         ),
       );
     }
   }
 
   Future<void> _promptDispute(int eventId) async {
+    HapticFeedback.selectionClick();
     final ctrl = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
@@ -86,20 +90,34 @@ class _SupervisorTransparencyScreenState
         title: const Text('اعتراض شفاف على تسجيل حضور'),
         content: TextField(
           controller: ctrl,
-          decoration: const InputDecoration(
+          style: const TextStyle(color: FajrColors.ivory),
+          decoration: InputDecoration(
             hintText: 'اكتب سبب الاعتراض (مثلاً: الطالب لم يكن حاضراً اليوم)',
+            hintStyle: const TextStyle(color: FajrColors.mutedOnDark),
+            filled: true,
+            fillColor: FajrColors.night,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide.none,
+            ),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
+            child: const Text(
+              'إلغاء',
+              style: TextStyle(color: FajrColors.mutedOnDark),
+            ),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFC23B3B),
-              foregroundColor: Colors.white,
+              backgroundColor: FajrColors.actionNeeded,
+              foregroundColor: FajrColors.night,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
             child: const Text('رفع الاعتراض'),
           ),
@@ -112,9 +130,11 @@ class _SupervisorTransparencyScreenState
       await widget.authService
           .disputeTransparencyEvent(widget.token, eventId, reason);
       if (!mounted) return;
+      HapticFeedback.mediumImpact();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('تم تسجيل الاعتراض وتصعيده للسوبر أدمن في السجل الكمّي.'),
+          content: Text('تم تسجيل الاعتراض وتوثيقه كمّياً لمراجعة السوبر أدمن.'),
+          backgroundColor: FajrColors.pending,
         ),
       );
       _load();
@@ -124,110 +144,204 @@ class _SupervisorTransparencyScreenState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F4EF),
+      backgroundColor: FajrColors.night,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0C1B2A),
-        foregroundColor: Colors.white,
-        title: const Text('شفافية المشرفين ونصاب الحاضرين'),
+        title: const Text('شفافية المشرفين والنصاب'),
         actions: [
-          IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+          IconButton(
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              _load();
+            },
+            icon: const Icon(Icons.refresh_rounded, color: FajrColors.amber),
+          ),
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(
+              child: CircularProgressIndicator(color: FajrColors.amber),
+            )
           : RefreshIndicator(
+              color: FajrColors.amber,
               onRefresh: _load,
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
                 children: [
                   const Text(
-                    'طلبات بانتظار إكمال النصاب (للمشرفين الحاضرين اليوم فقط)',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    'قيد المراجعة · بانتظار تأييد المشرفين الحاضرين اليوم',
+                    style: TextStyle(
+                      fontFamily: 'NotoKufiArabic',
+                      fontSize: 15,
+                      color: FajrColors.amber,
+                    ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   if (_awaitingQuorum.isEmpty)
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Text('لا توجد حالات معلّقة بانتظار النصاب حالياً.'),
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: FajrColors.slate,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'لا توجد طلبات بانتظار إكمال النصاب حالياً.',
+                        style: TextStyle(color: FajrColors.mutedOnDark),
                       ),
                     )
                   else
                     ..._awaitingQuorum.map((c) {
                       final student = c['student'] as Map<String, dynamic>?;
-                      final weight = ((c['cumulative_witness_weight'] as num?) ?? 0) * 100;
-                      return Card(
+                      final weight =
+                          ((c['cumulative_witness_weight'] as num?) ?? 0) * 100;
+                      return Container(
                         margin: const EdgeInsets.only(bottom: 10),
-                        child: ListTile(
-                          title: Text(
-                            student?['name'] as String? ?? 'طالب',
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          subtitle: Text('النصاب الحالي: ${weight.round()}% / 100%'),
-                          trailing: ElevatedButton(
-                            onPressed: () => _coSign((c['id'] as num).toInt()),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF147A5C),
-                              foregroundColor: Colors.white,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: FajrColors.slate,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    student?['name'] as String? ?? 'طالب',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 15.5,
+                                      color: FajrColors.ivory,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'النصاب الحالي: ${weight.round()}% / 100%',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      color: FajrColors.mutedOnDark,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            child: const Text('أؤكد حضوره ✅'),
-                          ),
+                            FajrPressScale(
+                              heavyHaptic: true,
+                              onTap: () => _coSign((c['id'] as num).toInt()),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: FajrColors.present,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: const Text(
+                                  'أؤكد حضوره',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: FajrColors.night,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       );
                     }),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 22),
                   const Text(
                     'سجل الشفافية الحي للمسجد',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    style: TextStyle(
+                      fontFamily: 'NotoKufiArabic',
+                      fontSize: 15,
+                      color: FajrColors.ivory,
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  ..._events.map((ev) {
-                    final disputed = ev['disputed_at'] != null;
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      color: disputed ? const Color(0xFFFCEAEA) : Colors.white,
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
+                  const SizedBox(height: 10),
+                  if (_events.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: FajrColors.slate,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'لا توجد أحداث رقابية مسجّلة اليوم.',
+                        style: TextStyle(color: FajrColors.mutedOnDark),
+                      ),
+                    )
+                  else
+                    ..._events.map((ev) {
+                      final disputed = ev['disputed_at'] != null;
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: disputed
+                              ? FajrColors.actionNeeded.withValues(alpha: 0.16)
+                              : FajrColors.slate,
+                          borderRadius: BorderRadius.circular(20),
+                          border: disputed
+                              ? Border.all(
+                                  color: FajrColors.actionNeeded.withValues(alpha: 0.5),
+                                )
+                              : null,
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               ev['summary_ar'] as String? ?? '',
-                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: FajrColors.ivory,
+                                height: 1.5,
+                              ),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 10),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
                                   ev['fajr_date'] as String? ?? '',
-                                  style: const TextStyle(fontSize: 11, color: Color(0xFF5A6877)),
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: FajrColors.mutedOnDark,
+                                  ),
                                 ),
                                 if (!disputed)
                                   TextButton.icon(
-                                    onPressed: () => _promptDispute((ev['id'] as num).toInt()),
-                                    icon: const Icon(Icons.flag_outlined, size: 16, color: Color(0xFFC23B3B)),
+                                    onPressed: () =>
+                                        _promptDispute((ev['id'] as num).toInt()),
+                                    icon: const Icon(
+                                      Icons.flag_outlined,
+                                      size: 16,
+                                      color: FajrColors.actionNeeded,
+                                    ),
                                     label: const Text(
                                       'اعتراض',
-                                      style: TextStyle(color: Color(0xFFC23B3B)),
+                                      style: TextStyle(
+                                        color: FajrColors.actionNeeded,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
                                   )
                                 else
-                                  const Text(
-                                    'مُعترض عليه 🚩',
-                                    style: TextStyle(
-                                      color: Color(0xFFC23B3B),
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 12,
-                                    ),
+                                  const FajrStatusPill(
+                                    label: 'بحاجة لإجراء',
+                                    backgroundColor: FajrColors.actionNeeded,
+                                    icon: Icons.flag_rounded,
                                   ),
                               ],
                             ),
                           ],
                         ),
-                      ),
-                    );
-                  }),
+                      );
+                    }),
                 ],
               ),
             ),

@@ -17,10 +17,10 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -38,8 +38,16 @@ import {
   UserItem,
 } from "@/lib/api";
 import TrustOverrideModal from "./TrustOverrideModal";
+import { DawnMotivationBanner, resolveFajrTier } from "./ui/FajrMotivationWidgets";
 
-type TabId = "overview" | "checkins" | "users" | "campaigns" | "transparency" | "mosques" | "audit";
+type TabId =
+  | "overview"
+  | "checkins"
+  | "users"
+  | "campaigns"
+  | "transparency"
+  | "mosques"
+  | "audit";
 
 const TOKEN_STORAGE_KEY = "fajr_admin_token";
 const USER_STORAGE_KEY = "fajr_admin_user";
@@ -80,12 +88,45 @@ function roleLabel(role: string): string {
   }
 }
 
+function methodLabel(method: string): string {
+  switch (method) {
+    case "ble_mesh":
+      return "تسجيل ذاتي (BLE)";
+    case "peer_qr":
+      return "تسجيل ذاتي (QR)";
+    case "supervisor_direct":
+      return "عبر المشرف";
+    case "peer_assist":
+      return "بمساعدة صديق";
+    case "manual_override":
+      return "اعتماد إداري";
+    default:
+      return method;
+  }
+}
+
+function checkinStatusMeta(status: string): { label: string; pillClass: string } {
+  switch (status) {
+    case "approved":
+    case "provisional_approved":
+      return { label: "تم التسجيل", pillClass: "fajr-pill-present" };
+    case "awaiting_quorum":
+    case "pending_review":
+      return { label: "قيد المراجعة", pillClass: "fajr-pill-pending" };
+    case "disputed":
+    case "rejected":
+      return { label: "بحاجة لإجراء", pillClass: "fajr-pill-action" };
+    default:
+      return { label: "لم يُسجَّل بعد", pillClass: "fajr-pill-unrecorded" };
+  }
+}
+
 export default function AdminShell() {
   const [token, setToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
 
-  // Login form state (never pre-fill credentials in public builds)
+  // Login form state
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
@@ -115,7 +156,7 @@ export default function AdminShell() {
   const [searchTerm, setSearchTerm] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
 
-  // Modals
+  // Modals & UI drawers
   const [trustTarget, setTrustTarget] = useState<UserItem | null>(null);
   const [showAddUser, setShowAddUser] = useState(false);
   const [showAddMosque, setShowAddMosque] = useState(false);
@@ -242,7 +283,7 @@ export default function AdminShell() {
       });
       setNewUserName("");
       setShowAddUser(false);
-      showNotice("تم إضافة الحساب بدرجة ثقة أولية 10% (Zero-Trust) وتوثيقه كمّياً.");
+      showNotice("تم إضافة الحساب بدرجة ثقة أولية 10% وتوثيقه كمّياً.");
       loadAll(token);
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "فشل إضافة الحساب.");
@@ -264,7 +305,7 @@ export default function AdminShell() {
       });
       setNewMosqueName("");
       setShowAddMosque(false);
-      showNotice("تمت إضافة المسجد وحساب نافذة الفجر (30 دقيقة) محلياً بنجاح.");
+      showNotice("تمت إضافة المسجد وحساب نافذة صلاة الفجر بنجاح.");
       loadAll(token);
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "فشل إضافة المسجد.");
@@ -280,10 +321,10 @@ export default function AdminShell() {
         geofence_radius_m: Number(editRadius),
       });
       setEditingMosqueId(null);
-      showNotice("تم تحديث إعدادات المسجد وإعادة حساب نافذة الفجر وتوثيق التعديل كمّياً.");
+      showNotice("تم حفظ ضبط المسجد وتحديث نافذة الفجر بنجاح.");
       loadAll(token);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "تعذر تحديث المسجد.");
+      showNotice(err instanceof Error ? err.message : "فشل تحديث إعدادات المسجد.");
     }
   }
 
@@ -291,14 +332,10 @@ export default function AdminShell() {
     if (!token) return;
     try {
       await fajrApi.decideStreakFreeze(token, freezeId, decision);
-      showNotice(
-        decision === "approved"
-          ? "تم قبول عذر تجميد السلسلة وحماية سلسلة الطالب."
-          : "تم رفض طلب تجميد السلسلة."
-      );
+      showNotice(decision === "approved" ? "تم قبول عذر تجميد السلسلة." : "تم رفض طلب التجميد.");
       loadAll(token);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "تعذر البت في الطلب.");
+      showNotice(err instanceof Error ? err.message : "فشل تحديث الطلب.");
     }
   }
 
@@ -341,140 +378,216 @@ export default function AdminShell() {
     }
   }
 
-  // LOGIN SCREEN
+  // ===========================================================================
+  // BRAND-KIT ARCHITECTURAL DAWN LOGIN SCREEN
+  // ===========================================================================
   if (!token || !authUser) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--fajr-night)] p-6">
-        <div className="w-full max-w-md rounded-3xl border border-white/10 bg-[var(--surface)] p-8 shadow-2xl">
-          <div className="mb-7 flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--fajr-night)] text-[var(--gold)]">
-              <Shield className="h-6 w-6" />
+      <div className="fajr-cover-hero flex min-h-screen items-center justify-center px-5 py-10 text-[var(--ivory)]">
+        <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-10 lg:grid-cols-12">
+          {/* Editorial Dawn Copy (Right Side in RTL — over quiet stone wall) */}
+          <div className="space-y-6 lg:col-span-7">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/brand/lockup-light.png"
+              alt="رجال الفجر"
+              className="h-14 w-auto object-contain sm:h-16"
+            />
+            <div className="text-sm font-bold text-[var(--amber)]">
+              رفقة قبل المنافسة · لوحة المشرف والإدارة
             </div>
-            <div>
-              <h1 className="text-xl font-bold text-[var(--ink)]">
-                رجال الفجر
-              </h1>
-              <p className="text-xs text-[var(--ink-muted)]">
-                مركز الإدارة اللامركزية • Zero-Trust &amp; Post-Quantum
-              </p>
+            <h1 className="font-display text-4xl leading-[1.35] text-[var(--ivory)] sm:text-5xl">
+              على الفجر
+              <br />
+              <span className="text-[var(--amber)]">منلتقي.</span>
+            </h1>
+            <p className="max-w-md text-base leading-8 text-[var(--muted-dark)]">
+              ضوء واحد وباب مفتوح — منصّة لمتابعة حضور صلاة الفجر بتحقق أوفلاين
+              لا مركزي، شفافية كاملة للمشرفين، وسجل تدقيق موقّع كمّياً.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <Link
+                href="/download/"
+                className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--slate)] px-4 py-2.5 text-sm font-bold text-[var(--amber)] transition hover:brightness-110"
+              >
+                <Smartphone className="h-4 w-4" />
+                تحميل تطبيق أندرويد (Release APK)
+              </Link>
+              <Link
+                href="/privacy/"
+                className="inline-flex items-center gap-1.5 rounded-[14px] border border-[var(--ivory)]/15 px-4 py-2.5 text-sm font-medium text-[var(--ivory)]/80 transition hover:bg-[var(--ivory)]/10 hover:text-[var(--ivory)]"
+              >
+                سياسة الخصوصية وحماية القُصَّر
+              </Link>
             </div>
           </div>
 
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="block text-sm font-semibold text-[var(--ink)]">
-                البريد الإلكتروني أو اسم المستخدم
-              </label>
-              <input
-                type="text"
-                required
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="admin@example.com"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-2.5 text-sm outline-none focus:border-[var(--fajr-night)]"
-                dir="ltr"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-sm font-semibold text-[var(--ink)]">
-                كلمة المرور
-              </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-2.5 text-sm outline-none focus:border-[var(--fajr-night)]"
-                dir="ltr"
-              />
-            </div>
-
-            {loginError && (
-              <div className="rounded-xl bg-[var(--crimson-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--crimson)]">
-                {loginError}
+          {/* Login Card (Elevated Fajr Night Panel) */}
+          <div className="lg:col-span-5">
+            <div className="rounded-[24px] border border-[var(--ivory)]/12 bg-[var(--night)]/92 p-7 shadow-2xl backdrop-blur-md sm:p-8">
+              <div className="mb-6 space-y-1">
+                <div className="text-xs font-bold text-[var(--amber)]">
+                  بوابة الإدارة الآمنة
+                </div>
+                <h2 className="font-display text-2xl text-[var(--ivory)]">
+                  تسجيل الدخول
+                </h2>
               </div>
-            )}
 
-            <button
-              type="submit"
-              disabled={loginLoading}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--fajr-night)] py-3 text-sm font-bold text-white transition hover:bg-[var(--fajr-night-elevated)] disabled:opacity-50"
-            >
-              <KeyRound className="h-4 w-4 text-[var(--gold)]" />
-              {loginLoading ? "جاري التحقق..." : "دخول السوبر أدمن"}
-            </button>
-          </form>
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-bold text-[var(--ivory)]">
+                    البريد الإلكتروني أو اسم المستخدم
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="admin@fajr.nourxtech.com"
+                    className="w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-sm text-[var(--ivory)] placeholder:text-[var(--muted-dark)]/60 outline-none transition focus:border-[var(--amber)]"
+                    dir="ltr"
+                  />
+                </div>
 
-          <div className="mt-6 flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-3 text-xs">
-            <Link
-              href="/download/"
-              className="font-bold text-[var(--emerald)] underline hover:opacity-80"
-            >
-              تحميل تطبيق الأندرويد (APK)
-            </Link>
-            <Link
-              href="/privacy/"
-              className="text-[var(--ink-muted)] underline hover:text-[var(--ink)]"
-            >
-              سياسة الخصوصية
-            </Link>
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-bold text-[var(--ivory)]">
+                    كلمة المرور
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-sm text-[var(--ivory)] placeholder:text-[var(--muted-dark)]/60 outline-none transition focus:border-[var(--amber)]"
+                    dir="ltr"
+                  />
+                </div>
+
+                {loginError && (
+                  <div className="rounded-[14px] bg-[var(--action-needed)] px-4 py-3 text-xs font-bold text-[var(--night)]">
+                    {loginError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loginLoading}
+                  className="mt-2 flex w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] py-3.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 active:scale-[0.99] disabled:opacity-50"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  {loginLoading ? "جارٍ التحقق..." : "دخول لوحة الإدارة"}
+                </button>
+              </form>
+
+              <div className="mt-6 flex items-center justify-between border-t border-[var(--ivory)]/10 pt-4 text-xs text-[var(--muted-dark)]">
+                <span className="flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-[var(--amber)]" />
+                  توثيق ML-DSA-65 + SHA3-256
+                </span>
+                <span>Zero-Trust</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
+  // ===========================================================================
+  // AUTHENTICATED ADMIN DASHBOARD (Matches Fajr-Brand-Kit/examples/admin.png)
+  // ===========================================================================
   const pendingFreezesCount = freezes.filter((f) => f.status === "pending").length;
 
-  const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "overview", label: "النظرة العامة والإجماع", icon: <Activity className="h-4 w-4" /> },
-    { id: "checkins", label: "الحضور وصدارة الطلاب", icon: <Award className="h-4 w-4" /> },
-    { id: "users", label: "الثقة المطلقة والطلاب", icon: <Users className="h-4 w-4" /> },
+  const navItems: {
+    id: TabId;
+    label: string;
+    eyebrow: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }[] = [
+    {
+      id: "overview",
+      label: "حضور اليوم والإجماع",
+      eyebrow: "النظرة العامة · الإجماع اللامركزي",
+      icon: <Activity className="h-4 w-4" />,
+    },
+    {
+      id: "checkins",
+      label: "سجلات الحضور والالتزام",
+      eyebrow: "المراجعة · سجلات الحضور الموثّقة",
+      icon: <Award className="h-4 w-4" />,
+    },
+    {
+      id: "users",
+      label: "المشرفون والطلاب",
+      eyebrow: "الثقة التدريجية · القائمة المطلقة",
+      icon: <Users className="h-4 w-4" />,
+    },
     {
       id: "campaigns",
-      label: "الحملات والأعذار",
+      label: "الحملة والأعذار",
+      eyebrow: "إدارة الحملة · طلبات التجميد",
       icon: <CalendarCog className="h-4 w-4" />,
       badge: pendingFreezesCount || undefined,
     },
     {
       id: "transparency",
       label: "الشفافية الرقابية",
+      eyebrow: "متابعة المشرفين · نصاب التأييد",
       icon: <Eye className="h-4 w-4" />,
-      badge: overview?.metrics.disputed_count || overview?.metrics.awaiting_quorum || undefined,
+      badge:
+        overview?.metrics.disputed_count ||
+        overview?.metrics.awaiting_quorum ||
+        undefined,
     },
-    { id: "mosques", label: "المساجد ومواقيت الفجر", icon: <Building2 className="h-4 w-4" /> },
-    { id: "audit", label: "سجل التدقيق الكمّي", icon: <Lock className="h-4 w-4" /> },
+    {
+      id: "mosques",
+      label: "المساجد والمواقيت",
+      eyebrow: "المساجد المشاركة · نافذة 30 دقيقة",
+      icon: <Building2 className="h-4 w-4" />,
+    },
+    {
+      id: "audit",
+      label: "سجل التدقيق الكمّي",
+      eyebrow: "NIST FIPS 204 · ML-DSA-65 + SHA3-256",
+      icon: <Lock className="h-4 w-4" />,
+    },
   ];
 
+  const activeNav = navItems.find((n) => n.id === activeTab) || navItems[0];
+
   return (
-    <div className="flex min-h-screen flex-col lg:flex-row">
-      {/* Sidebar — Deep Fajr Night (Collapsible on mobile!) */}
-      <aside className="flex w-full flex-col justify-between bg-[var(--fajr-night)] px-5 py-4 text-white lg:w-72 lg:shrink-0 lg:py-6">
+    <div className="flex min-h-screen flex-col bg-[var(--paper)] text-[var(--night)] lg:flex-row">
+      {/* Sidebar — Deep Fajr Night (#15242F) */}
+      <aside className="flex w-full flex-col justify-between bg-[var(--night)] px-5 py-5 text-[var(--ivory)] lg:w-72 lg:shrink-0 lg:px-6 lg:py-8">
         <div>
-          <div className="flex items-center justify-between px-2 lg:mb-8">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-[var(--gold)]">
-                <Shield className="h-5 w-5" />
-              </div>
-              <div>
-                <div className="text-base font-bold tracking-tight">رجال الفجر</div>
-                <div className="text-[11px] text-white/60">
-                  إجماع لا مركزي • 0% Gemini
-                </div>
-              </div>
-            </div>
+          {/* Official Lockup (clear space, zero distortion/shadow) */}
+          <div className="flex items-center justify-between lg:mb-10">
+            <Link href="/" className="block py-1">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/brand/lockup-light.png"
+                alt="رجال الفجر"
+                className="h-10 w-auto object-contain lg:h-11"
+              />
+            </Link>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-white lg:hidden"
+              className="rounded-[14px] bg-[var(--slate)] px-3.5 py-2 text-xs font-bold text-[var(--amber)] lg:hidden"
             >
               {mobileMenuOpen ? "إغلاق" : "القائمة"}
             </button>
           </div>
 
-          <nav className={`mt-4 space-y-1.5 lg:mt-0 lg:block ${mobileMenuOpen ? "block" : "hidden"}`}>
+          <nav
+            className={`mt-5 space-y-1.5 lg:mt-0 lg:block ${
+              mobileMenuOpen ? "block" : "hidden"
+            }`}
+          >
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -485,20 +598,20 @@ export default function AdminShell() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                  className={`flex w-full items-center justify-between rounded-[18px] px-4 py-3 text-sm transition ${
                     active
-                      ? "bg-white/12 text-white shadow-xs"
-                      : "text-white/70 hover:bg-white/5 hover:text-white"
+                      ? "bg-[var(--slate)] font-bold text-[var(--amber)]"
+                      : "font-medium text-[var(--ivory)]/80 hover:bg-[var(--slate)]/55 hover:text-[var(--ivory)]"
                   }`}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <span className={active ? "text-[var(--gold)]" : ""}>
+                  <span className="flex items-center gap-3">
+                    <span className={active ? "text-[var(--amber)]" : "text-[var(--muted-dark)]"}>
                       {item.icon}
                     </span>
                     {item.label}
                   </span>
                   {item.badge ? (
-                    <span className="tabular-nums rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-bold text-[var(--fajr-night)]">
+                    <span className="tabular-nums rounded-full bg-[var(--amber)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--night)]">
                       {item.badge}
                     </span>
                   ) : null}
@@ -508,33 +621,40 @@ export default function AdminShell() {
           </nav>
         </div>
 
-        <div className={`mt-6 space-y-3 border-t border-white/10 pt-5 lg:mt-8 lg:block ${mobileMenuOpen ? "block" : "hidden"}`}>
-          <div className="rounded-xl bg-white/5 p-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+        {/* Sidebar Footer */}
+        <div
+          className={`mt-6 space-y-4 border-t border-[var(--ivory)]/10 pt-5 lg:mt-8 lg:block ${
+            mobileMenuOpen ? "block" : "hidden"
+          }`}
+        >
+          <div className="rounded-[18px] bg-[var(--slate)] p-4">
+            <div className="flex items-center gap-2 text-xs font-bold text-[var(--present)]">
               <Lock className="h-3.5 w-3.5" />
               سلسلة ML-DSA-65 الكمّية
             </div>
-            <p className="mt-1 text-[11px] text-white/60">
+            <p className="mt-1 text-[11px] text-[var(--muted-dark)]">
               {auditVerification?.valid
                 ? `سليمة 100% (${auditVerification.checked} سجلات موقّعة)`
-                : "جاري التحقق الكريبتوغرافي..."}
+                : "جارٍ التحقق الرياضي..."}
             </p>
           </div>
 
           <div className="flex items-center justify-between px-1">
-            <div>
-              <div className="text-xs font-bold">{authUser.name}</div>
+            <div className="space-y-1">
+              <div className="text-xs font-bold text-[var(--ivory)]">
+                {authUser.name}
+              </div>
               <div className="flex items-center gap-2.5">
                 <Link
                   href="/download/"
-                  className="text-[11px] text-[var(--gold)] underline hover:text-white"
+                  className="text-[11px] font-bold text-[var(--amber)] underline underline-offset-4 hover:text-[var(--ivory)]"
                 >
                   تحميل APK
                 </Link>
-                <span className="text-white/25">•</span>
+                <span className="text-[var(--ivory)]/25">·</span>
                 <Link
                   href="/privacy/"
-                  className="text-[11px] text-white/55 underline hover:text-white"
+                  className="text-[11px] text-[var(--muted-dark)] underline underline-offset-4 hover:text-[var(--ivory)]"
                 >
                   الخصوصية
                 </Link>
@@ -543,8 +663,9 @@ export default function AdminShell() {
             <button
               type="button"
               onClick={handleLogout}
-              className="rounded-lg p-2 text-white/60 hover:bg-white/10 hover:text-white"
+              className="rounded-[14px] p-2 text-[var(--muted-dark)] transition hover:bg-[var(--slate)] hover:text-[var(--ivory)]"
               title="تسجيل الخروج"
+              aria-label="تسجيل الخروج"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -552,43 +673,49 @@ export default function AdminShell() {
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 px-5 py-6 lg:px-10 lg:py-8">
-        {/* Top Command Header & Differentiation Anchor Ribbon */}
-        <header className="mb-7 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] pb-5">
-          <div>
-            <h1 className="text-2xl font-bold text-[var(--ink)]">
-              {navItems.find((n) => n.id === activeTab)?.label}
+      {/* Main Warm Paper Canvas (#F4EAD8) */}
+      <main className="flex-1 px-5 py-7 sm:px-8 lg:px-12 lg:py-10">
+        {/* Editorial Brand Page Header */}
+        <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-[var(--accent-light)]">
+              {activeNav.eyebrow}
+            </div>
+            <h1 className="font-display text-3xl text-[var(--night)] sm:text-4xl">
+              {activeNav.label}
             </h1>
-            <p className="mt-1 text-xs text-[var(--ink-muted)]">
-              {overview?.campaign?.name || "حملة رجال الفجر"} • نافذة التحقق:{" "}
-              <span className="font-semibold text-[var(--ink)]">
+            <p className="text-sm text-[var(--dusk)]">
+              {overview?.campaign?.name || "حملة رجال الفجر"} · نافذة التسجيل{" "}
+              <strong className="text-[var(--night)]">
                 {overview?.campaign?.checkin_window_minutes || 30} دقيقة بعد الأذان
-              </span>{" "}
-              • التاريخ: <span className="font-mono">{overview?.today || "—"}</span>
+              </strong>{" "}
+              ·{" "}
+              <span dir="ltr" className="font-mono text-xs font-semibold">
+                {overview?.today || "—"}
+              </span>
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             {overview?.pqc_audit_integrity && (
               <div
-                className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
+                className={`fajr-pill ${
                   overview.pqc_audit_integrity.valid
-                    ? "border-[var(--emerald)]/30 bg-[var(--emerald-soft)] text-[var(--emerald)]"
-                    : "border-[var(--crimson)]/30 bg-[var(--crimson-soft)] text-[var(--crimson)]"
+                    ? "fajr-pill-present"
+                    : "fajr-pill-action"
                 }`}
               >
                 <ShieldCheck className="h-4 w-4" />
                 {overview.pqc_audit_integrity.valid
-                  ? "تشفير ما بعد كمّي موثّق (ML-DSA-65)"
-                  : "تنبيه سلامة السلسلة!"}
+                  ? "توثيق كمّي سليم (ML-DSA-65)"
+                  : "تنبيه سلامة السلسلة"}
               </div>
             )}
             <button
               type="button"
               onClick={() => token && loadAll(token)}
               disabled={loading}
-              className="flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-muted)]"
+              className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--ivory)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-white"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               تحديث
@@ -597,300 +724,364 @@ export default function AdminShell() {
         </header>
 
         {toast && (
-          <div className="mb-6 flex items-center justify-between rounded-2xl border border-[var(--emerald)]/30 bg-[var(--emerald-soft)] px-4 py-3 text-sm font-medium text-[var(--emerald)]">
+          <div className="fajr-pop-in mb-6 flex items-center justify-between rounded-[18px] bg-[var(--present)] px-5 py-3.5 text-sm font-bold text-[var(--night)]">
             <span>{toast}</span>
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="text-xs underline"
+              className="fajr-press text-xs underline underline-offset-4"
             >
               إخفاء
             </button>
           </div>
         )}
 
-        {/* TAB 1: OVERVIEW */}
+        {/* ================================================================= */}
+        {/* TAB 1: OVERVIEW                                                    */}
+        {/* ================================================================= */}
         {activeTab === "overview" && overview && (
-          <div className="space-y-7">
+          <div className="space-y-8">
+            {/* Dawn Lantern Architectural Motivation Banner + Apple-Style Dawn Ring */}
+            <DawnMotivationBanner
+              campaignName={overview.campaign?.name || "حملة رجال الفجر"}
+              todayApproved={overview.metrics.today_approved}
+              totalStudents={overview.metrics.total_students}
+              pointsBase={overview.campaign?.points_base || 10}
+              pointsEarly={overview.campaign?.points_early || 5}
+            />
+            {/* Warm Sand KPI Boxes (matches examples/admin.png .counts) */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <StatCard
-                label="الطلاب المسجّلون"
-                value={overview.metrics.total_students}
-                sub={`${overview.metrics.total_mosques} مساجد نشطة`}
-                icon={<Users className="h-5 w-5 text-[var(--fajr-night)]" />}
+                label="تم التسجيل اليوم"
+                value={overview.metrics.today_approved}
+                sub={`${overview.metrics.awaiting_quorum} قيد المراجعة`}
+                pillClass="fajr-pill-present"
+                icon={<CheckCircle2 className="h-4 w-4" />}
               />
               <StatCard
                 label="قائمة الثقة المطلقة"
                 value={overview.metrics.absolute_trusted_count}
                 sub={`من أصل ${overview.metrics.total_coordinators} مشرفين`}
-                accent="gold"
-                icon={<Sparkles className="h-5 w-5 text-[var(--gold)]" />}
+                pillClass="fajr-pill-pending"
+                icon={<Sparkles className="h-4 w-4" />}
               />
               <StatCard
-                label="الحضور المعتمد اليوم"
-                value={overview.metrics.today_approved}
-                sub={`${overview.metrics.awaiting_quorum} بانتظار نصاب مشرفين`}
-                accent="emerald"
-                icon={<CheckCircle2 className="h-5 w-5 text-[var(--emerald)]" />}
+                label="الطلاب المشاركون"
+                value={overview.metrics.total_students}
+                sub={`${overview.metrics.total_mosques} مساجد نشطة`}
+                pillClass="fajr-pill-unrecorded"
+                icon={<Users className="h-4 w-4" />}
               />
               <StatCard
-                label="جزر تواطؤ (Sybil) مرفوضة"
-                value={overview.metrics.sybil_islands_rejected}
-                sub={`${overview.metrics.disputed_count} اعتراضات مفتوحة`}
-                accent="crimson"
-                icon={<ShieldAlert className="h-5 w-5 text-[var(--crimson)]" />}
+                label="بحاجة لإجراء / جزر معزولة"
+                value={
+                  overview.metrics.disputed_count +
+                  overview.metrics.sybil_islands_rejected
+                }
+                sub={`${overview.metrics.disputed_count} اعتراض · ${overview.metrics.sybil_islands_rejected} Sybil`}
+                pillClass="fajr-pill-action"
+                icon={<ShieldAlert className="h-4 w-4" />}
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-              {/* Mosque Quorum Runs */}
-              <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 xl:col-span-2">
-                <div className="mb-4 flex items-center justify-between">
-                  <h2 className="text-base font-bold text-[var(--ink)]">
-                    حالة الإجماع اللامركزي للمساجد (Mutual BLE Graph)
+            <div className="grid grid-cols-1 gap-7 xl:grid-cols-3">
+              {/* Mosque Quorum Runs — Pill Row Table */}
+              <section className="xl:col-span-2">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="font-display text-lg text-[var(--night)]">
+                    جولات الإجماع اللامركزي للمساجد
                   </h2>
-                  <span className="text-xs text-[var(--ink-muted)]">
-                    أحدث جولات الإجماع
+                  <span className="text-xs font-bold text-[var(--accent-light)]">
+                    Mutual BLE Graph
                   </span>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-right text-sm">
-                    <thead>
-                      <tr className="border-b border-[var(--border)] text-xs text-[var(--ink-muted)]">
-                        <th className="pb-3 font-semibold">المسجد</th>
-                        <th className="pb-3 font-semibold">التاريخ</th>
-                        <th className="pb-3 font-semibold">العنقود الرئيسي</th>
-                        <th className="pb-3 font-semibold">مجموع الثقة</th>
-                        <th className="pb-3 font-semibold">جزر Sybil</th>
-                        <th className="pb-3 font-semibold">الحالة</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border)]">
-                      {overview.recent_quorums.map((q) => (
-                        <tr key={q.id} className="hover:bg-[var(--canvas)]/60">
-                          <td className="py-3 font-semibold">
-                            {q.mosque?.name || `#${q.mosque_id}`}
-                            {q.has_absolute_anchor && (
-                              <span className="mr-2 rounded-md bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--gold)]">
-                                Root Anchor
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 font-mono text-xs text-[var(--ink-muted)]">
-                            {q.fajr_date}
-                          </td>
-                          <td className="tabular-nums py-3 font-semibold">
-                            {q.main_cluster_size} أجهزة
-                          </td>
-                          <td className="tabular-nums py-3 font-mono text-xs">
-                            {q.cumulative_trust.toFixed(2)}
-                          </td>
-                          <td className="tabular-nums py-3">
-                            {q.sybil_islands_rejected > 0 ? (
-                              <span className="rounded-md bg-[var(--crimson-soft)] px-2 py-0.5 text-xs font-bold text-[var(--crimson)]">
-                                {q.sybil_islands_rejected} معزولة
-                              </span>
-                            ) : (
-                              <span className="text-xs text-[var(--ink-muted)]">0</span>
-                            )}
-                          </td>
-                          <td className="py-3">
-                            <span className="rounded-full bg-[var(--emerald-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--emerald)]">
-                              {q.status === "valid"
-                                ? "إجماع مكتمل"
-                                : q.status === "cold_start_valid"
-                                ? "نصاب تأسيسي"
-                                : q.status}
-                            </span>
-                          </td>
+
+                {overview.recent_quorums.length === 0 ? (
+                  <div className="flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--ivory)] p-6 sm:flex-row sm:items-center">
+                    <div>
+                      <h3 className="font-display text-base text-[var(--night)]">
+                        لا توجد جولات حضور مسجّلة بعد
+                      </h3>
+                      <p className="mt-1 text-sm text-[var(--dusk)]">
+                        أضف أول مسجد ومشرفي الثقة المطلقة لتظهر جولات إجماع الفجر هنا فور بدء الحملة.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("mosques");
+                        setShowAddMosque(true);
+                      }}
+                      className="shrink-0 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105"
+                    >
+                      إضافة أول مسجد
+                    </button>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="fajr-table text-sm">
+                      <thead>
+                        <tr>
+                          <th>المسجد</th>
+                          <th>التاريخ</th>
+                          <th>العنقود الرئيسي</th>
+                          <th>مجموع الثقة</th>
+                          <th>جزر معزولة</th>
+                          <th>الحالة</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {overview.recent_quorums.map((q) => (
+                          <tr key={q.id}>
+                            <td className="font-bold text-[var(--night)]">
+                              {q.mosque?.name || `#${q.mosque_id}`}
+                              {q.has_absolute_anchor && (
+                                <span className="fajr-pill fajr-pill-pending mr-2 !py-0.5 !text-[10px]">
+                                  ثقة مطلقة
+                                </span>
+                              )}
+                            </td>
+                            <td className="font-mono text-xs text-[var(--dusk)]" dir="ltr">
+                              {q.fajr_date}
+                            </td>
+                            <td className="tabular-nums font-bold">
+                              {q.main_cluster_size} أجهزة
+                            </td>
+                            <td className="tabular-nums font-mono text-xs font-bold">
+                              {q.cumulative_trust.toFixed(2)}
+                            </td>
+                            <td className="tabular-nums">
+                              {q.sybil_islands_rejected > 0 ? (
+                                <span className="fajr-pill fajr-pill-action">
+                                  {q.sybil_islands_rejected} معزولة
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[var(--dusk)]">0</span>
+                              )}
+                            </td>
+                            <td>
+                              <span className="fajr-pill fajr-pill-present">
+                                {q.status === "valid"
+                                  ? "تم التسجيل"
+                                  : q.status === "cold_start_valid"
+                                    ? "نصاب تأسيسي"
+                                    : q.status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
 
-              {/* Fair Bayesian Mosque Leaderboard */}
-              <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-                <div className="mb-4 flex items-center gap-2">
-                  <Award className="h-4 w-4 text-[var(--gold)]" />
-                  <h2 className="text-base font-bold text-[var(--ink)]">
-                    صدارة المساجد (المتوسط المرجّح)
+              {/* Mosque Commitment Summary */}
+              <section>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="font-display text-lg text-[var(--night)]">
+                    التزام المساجد
                   </h2>
+                  <span className="text-xs font-bold text-[var(--accent-light)]">
+                    المتوسط المرجّح
+                  </span>
                 </div>
-                <div className="space-y-3">
-                  {overview.mosque_leaderboard.map((m) => (
-                    <div
-                      key={m.mosque_id}
-                      className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3.5 py-3"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="tabular-nums flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--fajr-night)] text-xs font-bold text-[var(--gold)]">
-                          {m.rank}
-                        </span>
-                        <div>
-                          <div className="text-sm font-bold text-[var(--ink)]">
-                            {m.mosque_name}
+
+                {overview.mosque_leaderboard.length === 0 ? (
+                  <div className="rounded-[24px] bg-[var(--ivory)] p-6 text-sm text-[var(--dusk)]">
+                    تظهر خلاصة التزام المساجد تلقائياً بعد إضافة المساجد وتسجيل أول فجر.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {overview.mosque_leaderboard.map((m) => (
+                      <div
+                        key={m.mosque_id}
+                        className="flex items-center justify-between rounded-[20px] bg-[var(--ivory)] px-4 py-3.5"
+                      >
+                        <div className="flex items-center gap-3">
+                          <span className="tabular-nums flex h-8 w-8 items-center justify-center rounded-[12px] bg-[var(--night)] font-display text-xs text-[var(--amber)]">
+                            {m.rank}
+                          </span>
+                          <div>
+                            <div className="text-sm font-bold text-[var(--night)]">
+                              {m.mosque_name}
+                            </div>
+                            <div className="text-xs text-[var(--dusk)]">
+                              {m.active_students} طلاب · متوسط {m.raw_avg_days} أيام
+                            </div>
                           </div>
-                          <div className="text-[11px] text-[var(--ink-muted)]">
-                            {m.active_students} طلاب • متوسط خام {m.raw_avg_days} يوم
+                        </div>
+                        <div className="text-left">
+                          <div className="tabular-nums font-mono text-sm font-bold text-[var(--night)]">
+                            {m.bayesian_score.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-[var(--accent-light)]">
+                            مؤشر مرجّح
                           </div>
                         </div>
                       </div>
-                      <div className="text-left">
-                        <div className="tabular-nums font-mono text-sm font-bold text-[var(--emerald)]">
-                          {m.bayesian_score.toFixed(2)}
-                        </div>
-                        <div className="text-[10px] text-[var(--ink-muted)]">
-                          نقاط بايزية
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </section>
             </div>
           </div>
         )}
 
-        {/* TAB: CHECKINS EXPLORER & STUDENT LEADERBOARD */}
+        {/* ================================================================= */}
+        {/* TAB 2: CHECKINS & COMMITMENT                                       */}
+        {/* ================================================================= */}
         {activeTab === "checkins" && (
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 xl:col-span-2">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-[var(--ink)]">
-                  مستكشف سجلات الحضور الحية (BLE + الشهود + النصاب)
+          <div className="grid grid-cols-1 gap-7 xl:grid-cols-3">
+            <section className="xl:col-span-2">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-lg text-[var(--night)]">
+                  سجلات الحضور الحية
                 </h2>
                 <button
                   type="button"
                   onClick={() => token && fajrApi.downloadAttendanceCsv(token)}
-                  className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--canvas)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-muted)]"
+                  className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--night)] px-4 py-2 text-xs font-bold text-[var(--ivory)] transition hover:bg-[var(--slate)]"
                 >
-                  <Download className="h-3.5 w-3.5 text-[var(--emerald)]" />
+                  <Download className="h-3.5 w-3.5 text-[var(--amber)]" />
                   تصدير Excel (CSV)
                 </button>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-right text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-xs text-[var(--ink-muted)]">
-                      <th className="pb-3 font-semibold">الطالب</th>
-                      <th className="pb-3 font-semibold">المسجد والتاريخ</th>
-                      <th className="pb-3 font-semibold">الطريقة</th>
-                      <th className="pb-3 font-semibold">الثقة / النصاب</th>
-                      <th className="pb-3 font-semibold">النقاط</th>
-                      <th className="pb-3 font-semibold">الحالة</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {checkins.map((c) => (
-                      <tr key={c.id} className="hover:bg-[var(--canvas)]/60">
-                        <td className="py-3 font-bold">
-                          {c.student?.name || `#${c.id}`}
-                          <div className="text-[11px] font-normal text-[var(--ink-muted)]">
-                            {ageLabel(c.student?.age_group || "child")}
-                          </div>
-                        </td>
-                        <td className="py-3 text-xs">
-                          <div>{c.checked_in_mosque?.name || "—"}</div>
-                          <div className="font-mono text-[11px] text-[var(--ink-muted)]">
-                            {c.fajr_date}
-                          </div>
-                        </td>
-                        <td className="py-3 font-mono text-xs">{c.primary_method}</td>
-                        <td className="tabular-nums py-3 font-mono text-xs font-bold">
-                          {Math.round(c.confidence_score * 100)}%
-                          {c.peer_edge_count > 0 && (
-                            <span className="mr-1 text-[10px] font-normal text-[var(--ink-muted)]">
-                              ({c.peer_edge_count} BLE)
-                            </span>
-                          )}
-                        </td>
-                        <td className="tabular-nums py-3 font-bold text-[var(--emerald)]">
-                          +{c.points_awarded}
-                        </td>
-                        <td className="py-3">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                              c.status === "approved"
-                                ? "bg-[var(--emerald-soft)] text-[var(--emerald)]"
-                                : c.status === "awaiting_quorum"
-                                ? "bg-[var(--gold-soft)] text-[var(--gold)]"
-                                : "bg-[var(--crimson-soft)] text-[var(--crimson)]"
-                            }`}
-                          >
-                            {c.status === "approved"
-                              ? "معتمد"
-                              : c.status === "awaiting_quorum"
-                              ? "بانتظار النصاب"
-                              : c.status === "disputed"
-                              ? "مُعترض عليه"
-                              : c.status}
-                          </span>
-                        </td>
+
+              {checkins.length === 0 ? (
+                <div className="rounded-[24px] bg-[var(--ivory)] p-6 text-sm text-[var(--dusk)]">
+                  لا توجد سجلات حضور مسجّلة حتى الآن.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="fajr-table text-sm">
+                    <thead>
+                      <tr>
+                        <th>الطالب</th>
+                        <th>المسجد والتاريخ</th>
+                        <th>الطريقة</th>
+                        <th>الثقة</th>
+                        <th>النقاط</th>
+                        <th>الحالة</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {checkins.map((c) => {
+                        const st = checkinStatusMeta(c.status);
+                        return (
+                          <tr key={c.id}>
+                            <td className="font-bold text-[var(--night)]">
+                              {c.student?.name || `#${c.id}`}
+                              <div className="text-[11px] font-normal text-[var(--dusk)]">
+                                {ageLabel(c.student?.age_group || "child")}
+                              </div>
+                            </td>
+                            <td className="text-xs">
+                              <div className="font-semibold">
+                                {c.checked_in_mosque?.name || "—"}
+                              </div>
+                              <div className="font-mono text-[11px] text-[var(--dusk)]" dir="ltr">
+                                {c.fajr_date}
+                              </div>
+                            </td>
+                            <td className="text-xs font-medium text-[var(--dusk)]">
+                              {methodLabel(c.primary_method)}
+                            </td>
+                            <td className="tabular-nums font-mono text-xs font-bold">
+                              {Math.round(c.confidence_score * 100)}%
+                              {c.peer_edge_count > 0 && (
+                                <span className="mr-1 text-[10px] font-normal text-[var(--dusk)]">
+                                  ({c.peer_edge_count} BLE)
+                                </span>
+                              )}
+                            </td>
+                            <td className="tabular-nums font-mono text-xs font-bold text-[var(--emerald)]">
+                              +{c.points_awarded}
+                            </td>
+                            <td>
+                              <span className={`fajr-pill ${st.pillClass}`}>
+                                {st.label}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
 
-            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <div className="mb-4 flex items-center gap-2">
-                <Award className="h-4 w-4 text-[var(--gold)]" />
-                <h2 className="text-base font-bold text-[var(--ink)]">
-                  ترتيب الطلاب (الصدارة العامة)
+            <section>
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="font-display text-lg text-[var(--night)]">
+                  مواظبة الطلاب
                 </h2>
+                <span className="text-xs font-bold text-[var(--accent-light)]">
+                  السلسلة والتبكير
+                </span>
               </div>
-              <div className="space-y-2.5">
-                {studentRankings.map((s) => (
-                  <div
-                    key={s.student_id}
-                    className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3.5 py-2.5"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="tabular-nums flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--fajr-night)] text-xs font-bold text-[var(--gold)]">
-                        {s.rank}
-                      </span>
-                      <div>
-                        <div className="text-sm font-bold text-[var(--ink)]">
-                          {s.student_name}
-                        </div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
-                          🔥 {s.current_streak} أيام • تبكير {s.early_count} • ثقة{" "}
-                          {Math.round(s.trust_score * 100)}%
+
+              {studentRankings.length === 0 ? (
+                <div className="rounded-[24px] bg-[var(--ivory)] p-6 text-sm text-[var(--dusk)]">
+                  سيظهر سجل المواظبة والنقاط فور اعتماد أول أيام الحضور.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {studentRankings.map((s) => (
+                    <div
+                      key={s.student_id}
+                      className="flex items-center justify-between rounded-[20px] bg-[var(--ivory)] px-4 py-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="tabular-nums flex h-8 w-8 items-center justify-center rounded-[12px] bg-[var(--night)] font-display text-xs text-[var(--amber)]">
+                          {s.rank}
+                        </span>
+                        <div>
+                      <div className="text-sm font-bold text-[var(--night)]">
+                        {s.student_name}
+                        <span className="fajr-pill fajr-pill-pending me-2 ms-2 !py-0.5 !text-[10px]">
+                          {resolveFajrTier(s.approved_days).titleAr}
+                        </span>
+                      </div>
+                          <div className="text-xs text-[var(--dusk)]">
+                            {s.current_streak} أيام متواصلة · تبكير {s.early_count} · ثقة{" "}
+                            {Math.round(s.trust_score * 100)}%
+                          </div>
                         </div>
                       </div>
+                      <span className="fajr-pill fajr-pill-present tabular-nums font-mono">
+                        {s.total_points} ن
+                      </span>
                     </div>
-                    <div className="tabular-nums font-mono text-sm font-bold text-[var(--emerald)]">
-                      {s.total_points} ن
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </section>
           </div>
         )}
 
-        {/* TAB 2: USERS & TRUST CONTROL */}
+        {/* ================================================================= */}
+        {/* TAB 3: USERS & TRUST CONTROL                                       */}
+        {/* ================================================================= */}
         {activeTab === "users" && (
-          <div className="space-y-5">
+          <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="relative">
-                  <Search className="pointer-events-none absolute right-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
+                  <Search className="pointer-events-none absolute right-3.5 top-3 h-4 w-4 text-[var(--dusk)]" />
                   <input
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="بحث بالاسم أو الكود..."
-                    className="rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2 pr-9 pl-4 text-sm outline-none focus:border-[var(--fajr-night)]"
+                    className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] py-2.5 pr-10 pl-4 text-sm text-[var(--night)] outline-none focus:border-[var(--night)]"
                   />
                 </div>
                 <select
                   value={roleFilter}
                   onChange={(e) => setRoleFilter(e.target.value)}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm outline-none"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm font-medium text-[var(--night)] outline-none"
                 >
                   <option value="">كل الأدوار</option>
                   <option value="coordinator">المشرفون والمنسّقون</option>
@@ -901,9 +1092,9 @@ export default function AdminShell() {
               <button
                 type="button"
                 onClick={() => setShowAddUser(!showAddUser)}
-                className="flex items-center gap-1.5 rounded-xl bg-[var(--fajr-night)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--fajr-night-elevated)]"
+                className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105"
               >
-                <Plus className="h-4 w-4 text-[var(--gold)]" />
+                <Plus className="h-4 w-4" />
                 إضافة طالب / مشرف
               </button>
             </div>
@@ -911,21 +1102,21 @@ export default function AdminShell() {
             {showAddUser && (
               <form
                 onSubmit={handleCreateUser}
-                className="grid grid-cols-1 gap-4 rounded-2xl border border-[var(--gold)]/40 bg-[var(--surface)] p-5 md:grid-cols-3"
+                className="grid grid-cols-1 gap-4 rounded-[24px] bg-[var(--sand-panel)] p-6 md:grid-cols-3"
               >
                 <input
                   required
                   value={newUserName}
                   onChange={(e) => setNewUserName(e.target.value)}
                   placeholder="الاسم الكامل للطالب أو المشرف"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
                 />
                 <select
                   value={newUserRole}
                   onChange={(e) =>
                     setNewUserRole(e.target.value as "student" | "coordinator")
                   }
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
                 >
                   <option value="student">طالب</option>
                   <option value="coordinator">مشرف / منسّق (يبدأ بثقة 10%)</option>
@@ -933,13 +1124,17 @@ export default function AdminShell() {
                 <select
                   value={newUserMosqueId}
                   onChange={(e) => setNewUserMosqueId(e.target.value)}
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
                 >
-                  {mosques.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
+                  {mosques.length === 0 ? (
+                    <option value="">أضف مسجداً أولاً من تبويب المساجد</option>
+                  ) : (
+                    mosques.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))
+                  )}
                 </select>
                 <select
                   value={newUserAge}
@@ -948,7 +1143,7 @@ export default function AdminShell() {
                       e.target.value as "child" | "middle" | "high" | "adult"
                     )
                   }
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
                 >
                   <option value="child">ابتدائي (أطفال)</option>
                   <option value="middle">إعدادي</option>
@@ -960,29 +1155,30 @@ export default function AdminShell() {
                   value={newUserPin}
                   onChange={(e) => setNewUserPin(e.target.value)}
                   placeholder="رمز PIN (4-6 أرقام)"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm font-mono"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
                   dir="ltr"
                 />
-                <label className="flex items-center gap-2 text-sm">
+                <label className="flex items-center gap-2.5 text-sm font-medium text-[var(--night)]">
                   <input
                     type="checkbox"
                     checked={newUserHasPhone}
                     onChange={(e) => setNewUserHasPhone(e.target.checked)}
-                    className="h-4 w-4 accent-[var(--fajr-night)]"
+                    className="h-4 w-4 accent-[var(--night)]"
                   />
                   يمتلك هاتفاً شخصياً
                 </label>
-                <div className="flex justify-end gap-2 md:col-span-3">
+                <div className="flex justify-end gap-2.5 md:col-span-3">
                   <button
                     type="button"
                     onClick={() => setShowAddUser(false)}
-                    className="rounded-xl border border-[var(--border)] px-4 py-2 text-sm"
+                    className="rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)]"
                   >
                     إلغاء
                   </button>
                   <button
                     type="submit"
-                    className="rounded-xl bg-[var(--emerald)] px-5 py-2 text-sm font-semibold text-white"
+                    disabled={mosques.length === 0}
+                    className="rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)] disabled:opacity-40"
                   >
                     حفظ الحساب
                   </button>
@@ -990,57 +1186,56 @@ export default function AdminShell() {
               </form>
             )}
 
-            <div className="overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
-              <table className="w-full text-right text-sm">
+            <div className="overflow-x-auto">
+              <table className="fajr-table text-sm">
                 <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--canvas)] text-xs text-[var(--ink-muted)]">
-                    <th className="px-4 py-3.5 font-semibold">الاسم والكود</th>
-                    <th className="px-4 py-3.5 font-semibold">الدور والفئة</th>
-                    <th className="px-4 py-3.5 font-semibold">المسجد</th>
-                    <th className="px-4 py-3.5 font-semibold">درجة الموثوقية</th>
-                    <th className="px-4 py-3.5 font-semibold">الحالة الخاصة</th>
-                    <th className="px-4 py-3.5 font-semibold">تحكم السوبر أدمن</th>
+                  <tr>
+                    <th>الاسم والكود</th>
+                    <th>الدور والفئة</th>
+                    <th>المسجد</th>
+                    <th>درجة الموثوقية</th>
+                    <th>التصنيف</th>
+                    <th>تحكم السوبر أدمن</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border)]">
+                <tbody>
                   {users.map((u) => {
                     const pct = Math.round(u.effective_trust_score * 100);
                     return (
-                      <tr key={u.id} className="hover:bg-[var(--canvas)]/60">
-                        <td className="px-4 py-3.5">
-                          <div className="font-bold text-[var(--ink)]">
+                      <tr key={u.id}>
+                        <td>
+                          <div className="font-bold text-[var(--night)]">
                             {u.name}
                           </div>
-                          <div className="font-mono text-[11px] text-[var(--ink-muted)]">
-                            كود: {u.short_code || "—"} •{" "}
+                          <div className="font-mono text-[11px] text-[var(--dusk)]">
+                            كود: {u.short_code || "—"} ·{" "}
                             {u.has_phone ? "معه هاتف" : "بلا هاتف (ابتدائي)"}
                           </div>
                         </td>
-                        <td className="px-4 py-3.5">
-                          <div className="text-xs font-semibold">
-                            {roleLabel(u.role)}
-                          </div>
-                          <div className="text-[11px] text-[var(--ink-muted)]">
+                        <td>
+                          <div className="text-xs font-bold">{roleLabel(u.role)}</div>
+                          <div className="text-[11px] text-[var(--dusk)]">
                             {ageLabel(u.age_group)}
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 text-xs">
+                        <td className="text-xs font-medium">
                           {u.mosque?.name || "—"}
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td>
                           <div className="flex items-center gap-2.5">
-                            <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--surface-muted)]">
+                            <div className="h-2.5 w-24 overflow-hidden rounded-full bg-[var(--sand-panel)]">
                               <div
-                                className={`h-full rounded-full ${
-                                  u.is_absolute_trusted
-                                    ? "bg-[var(--gold)]"
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: u.is_absolute_trusted
+                                    ? "var(--amber)"
                                     : pct >= 70
-                                    ? "bg-[var(--emerald)]"
-                                    : pct === 0
-                                    ? "bg-[var(--crimson)]"
-                                    : "bg-[var(--fajr-night)]"
-                                }`}
-                                style={{ width: `${pct}%` }}
+                                      ? "var(--emerald)"
+                                      : pct === 0
+                                        ? "var(--crimson)"
+                                        : "var(--slate)",
+                                }}
                               />
                             </div>
                             <span className="tabular-nums font-mono text-xs font-bold">
@@ -1048,31 +1243,31 @@ export default function AdminShell() {
                             </span>
                           </div>
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td>
                           {u.is_absolute_trusted ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--gold-soft)] px-2.5 py-1 text-xs font-bold text-[var(--gold)]">
+                            <span className="fajr-pill fajr-pill-pending">
                               <Sparkles className="h-3.5 w-3.5" />
-                              ثقة مطلقة (Root Anchor)
+                              ثقة مطلقة
                             </span>
                           ) : u.slashed_until ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--crimson-soft)] px-2.5 py-1 text-xs font-bold text-[var(--crimson)]">
+                            <span className="fajr-pill fajr-pill-action">
                               <ShieldAlert className="h-3.5 w-3.5" />
-                              مقيّد (Slashed)
+                              بحاجة لإجراء
                             </span>
                           ) : (
-                            <span className="text-xs text-[var(--ink-muted)]">
-                              تدريجي (Zero-Trust)
+                            <span className="fajr-pill fajr-pill-unrecorded">
+                              ثقة تدريجية
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td>
                           {u.role !== "super_admin" && (
                             <button
                               type="button"
                               onClick={() => setTrustTarget(u)}
-                              className="rounded-lg border border-[var(--border)] bg-[var(--canvas)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] transition hover:border-[var(--gold)] hover:bg-[var(--gold-soft)]"
+                              className="rounded-[12px] bg-[var(--night)] px-3.5 py-2 text-xs font-bold text-[var(--ivory)] transition hover:bg-[var(--slate)]"
                             >
-                              تعديل الثقة / القائمة المطلقة
+                              تعديل الثقة / المطلقة
                             </button>
                           )}
                         </td>
@@ -1085,111 +1280,117 @@ export default function AdminShell() {
           </div>
         )}
 
-        {/* TAB: CAMPAIGNS & STREAK FREEZES */}
+        {/* ================================================================= */}
+        {/* TAB 4: CAMPAIGNS & STREAK FREEZES                                  */}
+        {/* ================================================================= */}
         {activeTab === "campaigns" && (
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <h2 className="mb-4 text-base font-bold text-[var(--ink)]">
-                إعدادات الحملة النشطة وقواعد النقاط
+            <section className="space-y-4">
+              <h2 className="font-display text-lg text-[var(--night)]">
+                إعدادات الحملة النشطة
               </h2>
-              <div className="space-y-4">
-                {campaigns.map((c) => (
-                  <div
-                    key={c.id}
-                    className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-4"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-sm font-bold text-[var(--ink)]">{c.name}</div>
-                        <div className="font-mono text-xs text-[var(--ink-muted)]">
-                          {c.starts_at} → {c.ends_at}
-                        </div>
+              {campaigns.map((c) => (
+                <div
+                  key={c.id}
+                  className="space-y-4 rounded-[24px] bg-[var(--ivory)] p-6"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-display text-base text-[var(--night)]">
+                        {c.name}
                       </div>
-                      <span className="rounded-full bg-[var(--emerald-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--emerald)]">
-                        {c.status === "active" ? "نشطة" : c.status}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
-                      <div className="rounded-lg bg-[var(--surface)] p-2.5 text-center">
-                        <div className="text-[var(--ink-muted)]">نقاط الحضور</div>
-                        <div className="tabular-nums mt-1 text-base font-bold">+{c.points_base}</div>
-                      </div>
-                      <div className="rounded-lg bg-[var(--surface)] p-2.5 text-center">
-                        <div className="text-[var(--ink-muted)]">مكافأة التبكير</div>
-                        <div className="tabular-nums mt-1 text-base font-bold text-[var(--emerald)]">
-                          +{c.points_early}
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-[var(--surface)] p-2.5 text-center">
-                        <div className="text-[var(--ink-muted)]">النافذة (د)</div>
-                        <div className="tabular-nums mt-1 text-base font-bold text-[var(--gold)]">
-                          {c.checkin_window_minutes} د
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-[var(--surface)] p-2.5 text-center">
-                        <div className="text-[var(--ink-muted)]">حد التجميد/شهر</div>
-                        <div className="tabular-nums mt-1 text-base font-bold">
-                          {c.max_freezes_per_month}
-                        </div>
+                      <div className="mt-0.5 font-mono text-xs text-[var(--dusk)]" dir="ltr">
+                        {c.starts_at} → {c.ends_at}
                       </div>
                     </div>
+                    <span className="fajr-pill fajr-pill-present">
+                      {c.status === "active" ? "حملة نشطة" : c.status}
+                    </span>
+                  </div>
 
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleUpdateCampaignField(c.id, {
-                            points_early: c.points_early === 5 ? 7 : 5,
-                          })
-                        }
-                        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--gold-soft)]"
-                      >
-                        تبديل مكافأة التبكير ({c.points_early === 5 ? "5 → 7" : "7 → 5"})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleUpdateCampaignField(c.id, {
-                            quorum_min_devices: c.quorum_min_devices === 3 ? 2 : 3,
-                          })
-                        }
-                        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--emerald-soft)]"
-                      >
-                        النصاب التأسيسي: {c.quorum_min_devices} أجهزة (تبديل)
-                      </button>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-[16px] bg-[var(--sand-panel)] p-3 text-center">
+                      <div className="text-[11px] text-[var(--dusk)]">نقاط الحضور</div>
+                      <div className="tabular-nums font-display mt-1 text-lg text-[var(--night)]">
+                        +{c.points_base}
+                      </div>
+                    </div>
+                    <div className="rounded-[16px] bg-[var(--sand-panel)] p-3 text-center">
+                      <div className="text-[11px] text-[var(--dusk)]">مكافأة التبكير</div>
+                      <div className="tabular-nums font-display mt-1 text-lg text-[var(--night)]">
+                        +{c.points_early}
+                      </div>
+                    </div>
+                    <div className="rounded-[16px] bg-[var(--sand-panel)] p-3 text-center">
+                      <div className="text-[11px] text-[var(--dusk)]">النافذة</div>
+                      <div className="tabular-nums font-display mt-1 text-lg text-[var(--accent-light)]">
+                        {c.checkin_window_minutes} د
+                      </div>
+                    </div>
+                    <div className="rounded-[16px] bg-[var(--sand-panel)] p-3 text-center">
+                      <div className="text-[11px] text-[var(--dusk)]">أعذار/شهر</div>
+                      <div className="tabular-nums font-display mt-1 text-lg text-[var(--night)]">
+                        {c.max_freezes_per_month}
+                      </div>
                     </div>
                   </div>
-                ))}
-              </div>
+
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateCampaignField(c.id, {
+                          points_early: c.points_early === 5 ? 7 : 5,
+                        })
+                      }
+                      className="rounded-[14px] bg-[var(--paper)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-[var(--amber)]"
+                    >
+                      تبديل مكافأة التبكير ({c.points_early === 5 ? "5 → 7" : "7 → 5"})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateCampaignField(c.id, {
+                          quorum_min_devices: c.quorum_min_devices === 3 ? 2 : 3,
+                        })
+                      }
+                      className="rounded-[14px] bg-[var(--paper)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-[var(--present)]"
+                    >
+                      النصاب التأسيسي: {c.quorum_min_devices} أجهزة (تبديل)
+                    </button>
+                  </div>
+                </div>
+              ))}
             </section>
 
-            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <h2 className="mb-1 text-base font-bold text-[var(--ink)]">
-                طلبات تجميد السلسلة (أعذار المرض والسفر)
-              </h2>
-              <p className="mb-4 text-xs text-[var(--ink-muted)]">
-                قبول العذر يحافظ على سلسلة الطالب المتتالية دون كسرها.
-              </p>
+            <section className="space-y-4">
+              <div>
+                <h2 className="font-display text-lg text-[var(--night)]">
+                  طلبات الأعذار وتجميد السلسلة
+                </h2>
+                <p className="mt-1 text-xs text-[var(--dusk)]">
+                  قبول عذر المرض أو السفر يحفظ استمرارية الطالب دون لوم أو انقطاع.
+                </p>
+              </div>
               <div className="space-y-3">
                 {freezes.length === 0 ? (
-                  <div className="rounded-xl bg-[var(--canvas)] p-4 text-xs text-[var(--ink-muted)]">
-                    لا توجد طلبات تجميد سلسلة حالياً.
+                  <div className="rounded-[24px] bg-[var(--ivory)] p-6 text-sm text-[var(--dusk)]">
+                    لا توجد طلبات أعذار قيد المراجعة حالياً.
                   </div>
                 ) : (
                   freezes.map((f) => (
                     <div
                       key={f.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3.5"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--ivory)] p-4"
                     >
                       <div>
-                        <div className="text-sm font-bold text-[var(--ink)]">
+                        <div className="text-sm font-bold text-[var(--night)]">
                           {f.student?.name || `#${f.student_id}`}{" "}
-                          <span className="font-mono text-xs font-normal text-[var(--ink-muted)]">
+                          <span className="font-mono text-xs font-normal text-[var(--dusk)]" dir="ltr">
                             ({f.fajr_date})
                           </span>
                         </div>
-                        <div className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                        <div className="mt-0.5 text-xs text-[var(--dusk)]">
                           العذر: {f.reason}
                         </div>
                       </div>
@@ -1198,27 +1399,27 @@ export default function AdminShell() {
                           <button
                             type="button"
                             onClick={() => handleDecideFreeze(f.id, "approved")}
-                            className="rounded-lg bg-[var(--emerald)] px-3 py-1.5 text-xs font-bold text-white"
+                            className="rounded-[12px] bg-[var(--present)] px-3.5 py-2 text-xs font-bold text-[var(--night)]"
                           >
                             قبول العذر
                           </button>
                           <button
                             type="button"
                             onClick={() => handleDecideFreeze(f.id, "rejected")}
-                            className="rounded-lg bg-[var(--crimson)] px-3 py-1.5 text-xs font-bold text-white"
+                            className="rounded-[12px] bg-[var(--action-needed)] px-3.5 py-2 text-xs font-bold text-[var(--night)]"
                           >
                             رفض
                           </button>
                         </div>
                       ) : (
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                          className={`fajr-pill ${
                             f.status === "approved"
-                              ? "bg-[var(--emerald-soft)] text-[var(--emerald)]"
-                              : "bg-[var(--crimson-soft)] text-[var(--crimson)]"
+                              ? "fajr-pill-present"
+                              : "fajr-pill-action"
                           }`}
                         >
-                          {f.status === "approved" ? "مقبول ✓" : "مرفوض"}
+                          {f.status === "approved" ? "تم القبول" : "مرفوض"}
                         </span>
                       )}
                     </div>
@@ -1229,42 +1430,50 @@ export default function AdminShell() {
           </div>
         )}
 
-        {/* TAB 3: SUPERVISOR TRANSPARENCY & DISPUTES */}
+        {/* ================================================================= */}
+        {/* TAB 5: SUPERVISOR TRANSPARENCY                                     */}
+        {/* ================================================================= */}
         {activeTab === "transparency" && overview && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <h2 className="mb-1 text-base font-bold text-[var(--ink)]">
+            <div className="rounded-[24px] bg-[var(--sand-panel)] p-5">
+              <h2 className="font-display text-base text-[var(--night)]">
                 سجل الشفافية الحي بين المشرفين
               </h2>
-              <p className="mb-5 text-xs text-[var(--ink-muted)]">
-                كل تسجيل إشرافي مباشر (للمشرف ذي الثقة العالية) أو طلب إكمال نصاب
-                (للمشرف ذي الثقة الجزئية) يظهر فورياً لباقي مشرفي المسجد لمنع التزوير.
+              <p className="mt-1 text-xs leading-6 text-[var(--dusk)]">
+                كل تسجيل إشرافي مباشر أو طلب إكمال نصاب يظهر فورياً لباقي مشرفي
+                المسجد مع إمكانية الاعتراض والمراجعة.
               </p>
+            </div>
 
+            {overview.recent_transparency.length === 0 ? (
+              <div className="rounded-[24px] bg-[var(--ivory)] p-6 text-sm text-[var(--dusk)]">
+                لا توجد أحداث رقابية مسجّلة بعد.
+              </div>
+            ) : (
               <div className="space-y-3">
                 {overview.recent_transparency.map((ev) => (
                   <div
                     key={ev.id}
-                    className={`rounded-xl border p-4 ${
+                    className={`rounded-[20px] p-5 ${
                       ev.disputed_at
-                        ? "border-[var(--crimson)]/40 bg-[var(--crimson-soft)]/50"
-                        : "border-[var(--border)] bg-[var(--canvas)]"
+                        ? "bg-[var(--action-needed)]"
+                        : "bg-[var(--ivory)]"
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1">
+                      <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md bg-[var(--fajr-night)] px-2 py-0.5 text-[11px] font-semibold text-white">
+                          <span className="rounded-full bg-[var(--night)] px-3 py-1 text-[11px] font-bold text-[var(--amber)]">
                             {ev.mosque?.name || `#${ev.mosque_id}`}
                           </span>
-                          <span className="font-mono text-xs text-[var(--ink-muted)]">
+                          <span className="font-mono text-xs text-[var(--dusk)]" dir="ltr">
                             {ev.fajr_date}
                           </span>
-                          <span className="rounded-md bg-[var(--emerald-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--emerald)]">
+                          <span className="fajr-pill fajr-pill-present">
                             أُشعِر {ev.notified_supervisors_count} مشرفين
                           </span>
                         </div>
-                        <p className="text-sm font-medium text-[var(--ink)]">
+                        <p className="text-sm font-medium text-[var(--night)]">
                           {ev.summary_ar}
                         </p>
                         {ev.disputed_at && (
@@ -1282,7 +1491,7 @@ export default function AdminShell() {
                             onClick={() =>
                               handleResolveDispute(ev.checkin_id!, "approve")
                             }
-                            className="rounded-lg bg-[var(--emerald)] px-3 py-1.5 text-xs font-bold text-white"
+                            className="rounded-[12px] bg-[var(--present)] px-3.5 py-2 text-xs font-bold text-[var(--night)]"
                           >
                             اعتماد الحضور
                           </button>
@@ -1294,7 +1503,7 @@ export default function AdminShell() {
                                 "reject_and_slash"
                               )
                             }
-                            className="rounded-lg bg-[var(--crimson)] px-3 py-1.5 text-xs font-bold text-white"
+                            className="rounded-[12px] bg-[var(--night)] px-3.5 py-2 text-xs font-bold text-[var(--ivory)]"
                           >
                             رفض + سحب الثقة
                           </button>
@@ -1304,20 +1513,22 @@ export default function AdminShell() {
                   </div>
                 ))}
               </div>
-            </div>
+            )}
           </div>
         )}
 
-        {/* TAB 4: MOSQUES & 30-MIN FAJR WINDOWS */}
+        {/* ================================================================= */}
+        {/* TAB 6: MOSQUES & FAJR WINDOWS                                      */}
+        {/* ================================================================= */}
         {activeTab === "mosques" && (
-          <div className="space-y-5">
+          <div className="space-y-6">
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setShowAddMosque(!showAddMosque)}
-                className="flex items-center gap-1.5 rounded-xl bg-[var(--fajr-night)] px-4 py-2 text-sm font-semibold text-white"
+                className="inline-flex items-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105"
               >
-                <Plus className="h-4 w-4 text-[var(--gold)]" />
+                <Plus className="h-4 w-4" />
                 إضافة مسجد جديد
               </button>
             </div>
@@ -1325,28 +1536,28 @@ export default function AdminShell() {
             {showAddMosque && (
               <form
                 onSubmit={handleCreateMosque}
-                className="grid grid-cols-1 gap-4 rounded-2xl border border-[var(--gold)]/40 bg-[var(--surface)] p-5 md:grid-cols-3"
+                className="grid grid-cols-1 gap-4 rounded-[24px] bg-[var(--sand-panel)] p-6 md:grid-cols-3"
               >
                 <input
                   required
                   value={newMosqueName}
                   onChange={(e) => setNewMosqueName(e.target.value)}
                   placeholder="اسم المسجد"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
                 />
                 <input
                   required
                   value={newMosqueCity}
                   onChange={(e) => setNewMosqueCity(e.target.value)}
                   placeholder="المدينة"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-sm"
                 />
                 <input
                   required
                   value={newMosqueIqamah}
                   onChange={(e) => setNewMosqueIqamah(e.target.value)}
                   placeholder="دقائق الإقامة بعد الأذان (مثلاً 20)"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm font-mono"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
                   dir="ltr"
                 />
                 <input
@@ -1354,7 +1565,7 @@ export default function AdminShell() {
                   value={newMosqueLat}
                   onChange={(e) => setNewMosqueLat(e.target.value)}
                   placeholder="Latitude"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm font-mono"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
                   dir="ltr"
                 />
                 <input
@@ -1362,20 +1573,20 @@ export default function AdminShell() {
                   value={newMosqueLng}
                   onChange={(e) => setNewMosqueLng(e.target.value)}
                   placeholder="Longitude"
-                  className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-sm font-mono"
+                  className="rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-sm"
                   dir="ltr"
                 />
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex items-center justify-end gap-2.5">
                   <button
                     type="button"
                     onClick={() => setShowAddMosque(false)}
-                    className="rounded-xl border border-[var(--border)] px-4 py-2 text-sm"
+                    className="rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)]"
                   >
                     إلغاء
                   </button>
                   <button
                     type="submit"
-                    className="rounded-xl bg-[var(--emerald)] px-5 py-2 text-sm font-semibold text-white"
+                    className="rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)]"
                   >
                     حفظ المسجد
                   </button>
@@ -1383,180 +1594,204 @@ export default function AdminShell() {
               </form>
             )}
 
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              {mosques.map((m) => (
-                <div
-                  key={m.id}
-                  className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h3 className="text-base font-bold text-[var(--ink)]">
-                        {m.name}
-                      </h3>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        {m.city} • النطاق: {m.geofence_radius_m}م • الحساب:{" "}
-                        {m.calc_method}
-                      </p>
+            {mosques.length === 0 ? (
+              <div className="rounded-[24px] bg-[var(--ivory)] p-8 text-center">
+                <h3 className="font-display text-lg text-[var(--night)]">
+                  ابدأ بإضافة أول مسجد في الحملة
+                </h3>
+                <p className="mt-1.5 text-sm text-[var(--dusk)]">
+                  بعد إدخال إحداثيات المسجد، تُحسب نافذة الـ 30 دقيقة بعد أذان الفجر تلقائياً وتُرسل للهواتف للعمل أوفلاين.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                {mosques.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-[24px] bg-[var(--ivory)] p-6"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-lg text-[var(--night)]">
+                          {m.name}
+                        </h3>
+                        <p className="mt-0.5 text-xs text-[var(--dusk)]">
+                          {m.city} · النطاق: {m.geofence_radius_m}م · الحساب:{" "}
+                          {m.calc_method}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="fajr-pill fajr-pill-pending">
+                          {m.absolute_anchors_count || 0} ثقة مطلقة
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMosqueId(editingMosqueId === m.id ? null : m.id);
+                            setEditAdhanOffset(String(m.adhan_offset_min));
+                            setEditIqamahOffset(String(m.iqamah_offset_min));
+                            setEditRadius(String(m.geofence_radius_m));
+                          }}
+                          className="rounded-[12px] bg-[var(--sand-panel)] p-2 text-[var(--night)] hover:brightness-95"
+                          title="ضبط الإقامة والإزاحة والنطاق"
+                        >
+                          <SlidersHorizontal className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-[var(--gold-soft)] px-2.5 py-1 text-xs font-bold text-[var(--gold)]">
-                        {m.absolute_anchors_count || 0} مشرف ثقة مطلقة
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMosqueId(editingMosqueId === m.id ? null : m.id);
-                          setEditAdhanOffset(String(m.adhan_offset_min));
-                          setEditIqamahOffset(String(m.iqamah_offset_min));
-                          setEditRadius(String(m.geofence_radius_m));
-                        }}
-                        className="rounded-lg border border-[var(--border)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--canvas)]"
-                        title="ضبط الإقامة والإزاحة والنطاق"
-                      >
-                        <SlidersHorizontal className="h-4 w-4" />
-                      </button>
-                    </div>
+
+                    {editingMosqueId === m.id && (
+                      <div className="mt-4 grid grid-cols-3 gap-2.5 rounded-[18px] bg-[var(--sand-panel)] p-4 text-xs">
+                        <label className="space-y-1 font-bold">
+                          <span>إزاحة الأذان (د)</span>
+                          <input
+                            type="number"
+                            value={editAdhanOffset}
+                            onChange={(e) => setEditAdhanOffset(e.target.value)}
+                            className="w-full rounded-[10px] bg-[var(--ivory)] px-2.5 py-1.5 font-mono"
+                            dir="ltr"
+                          />
+                        </label>
+                        <label className="space-y-1 font-bold">
+                          <span>الإقامة (د)</span>
+                          <input
+                            type="number"
+                            value={editIqamahOffset}
+                            onChange={(e) => setEditIqamahOffset(e.target.value)}
+                            className="w-full rounded-[10px] bg-[var(--ivory)] px-2.5 py-1.5 font-mono"
+                            dir="ltr"
+                          />
+                        </label>
+                        <label className="space-y-1 font-bold">
+                          <span>النطاق (م)</span>
+                          <input
+                            type="number"
+                            value={editRadius}
+                            onChange={(e) => setEditRadius(e.target.value)}
+                            className="w-full rounded-[10px] bg-[var(--ivory)] px-2.5 py-1.5 font-mono"
+                            dir="ltr"
+                          />
+                        </label>
+                        <div className="col-span-3 flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingMosqueId(null)}
+                            className="rounded-[10px] bg-[var(--ivory)] px-3 py-1.5 font-bold"
+                          >
+                            إلغاء
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveMosqueEdit(m.id)}
+                            className="rounded-[10px] bg-[var(--night)] px-3.5 py-1.5 font-bold text-[var(--amber)]"
+                          >
+                            حفظ الضبط
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {m.today_fajr_window && (
+                      <div className="mt-5 grid grid-cols-3 gap-2.5 rounded-[18px] bg-[var(--sand-panel)] p-3.5 text-center">
+                        <div>
+                          <div className="text-[11px] text-[var(--dusk)]">
+                            أذان الفجر
+                          </div>
+                          <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--night)]">
+                            {formatShortTime(m.today_fajr_window.adhan_local)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-[var(--dusk)]">
+                            الإقامة (+5 ن)
+                          </div>
+                          <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--emerald)]">
+                            {formatShortTime(m.today_fajr_window.iqamah_local)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--dusk)]">
+                            <Clock className="h-3 w-3" />
+                            إغلاق النافذة
+                          </div>
+                          <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--accent-light)]">
+                            {formatShortTime(
+                              m.today_fajr_window.window_closes_local
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
-
-                  {editingMosqueId === m.id && (
-                    <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-[var(--gold)]/40 bg-[var(--canvas)] p-3 text-xs">
-                      <label className="space-y-1">
-                        <span>إزاحة الأذان (د)</span>
-                        <input
-                          type="number"
-                          value={editAdhanOffset}
-                          onChange={(e) => setEditAdhanOffset(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border)] bg-white px-2 py-1 font-mono"
-                          dir="ltr"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span>الإقامة (د)</span>
-                        <input
-                          type="number"
-                          value={editIqamahOffset}
-                          onChange={(e) => setEditIqamahOffset(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border)] bg-white px-2 py-1 font-mono"
-                          dir="ltr"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span>النطاق (م)</span>
-                        <input
-                          type="number"
-                          value={editRadius}
-                          onChange={(e) => setEditRadius(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border)] bg-white px-2 py-1 font-mono"
-                          dir="ltr"
-                        />
-                      </label>
-                      <div className="col-span-3 flex justify-end gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setEditingMosqueId(null)}
-                          className="rounded-lg border border-[var(--border)] px-3 py-1"
-                        >
-                          إلغاء
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveMosqueEdit(m.id)}
-                          className="rounded-lg bg-[var(--emerald)] px-3 py-1 font-bold text-white"
-                        >
-                          حفظ الضبط
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {m.today_fajr_window && (
-                    <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[var(--canvas)] p-3 text-center">
-                      <div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
-                          أذان الفجر
-                        </div>
-                        <div className="tabular-nums mt-0.5 font-mono text-sm font-bold">
-                          {formatShortTime(m.today_fajr_window.adhan_local)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
-                          الإقامة (+5 نقاط)
-                        </div>
-                        <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--emerald)]">
-                          {formatShortTime(m.today_fajr_window.iqamah_local)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--ink-muted)]">
-                          <Clock className="h-3 w-3" />
-                          إغلاق النافذة
-                        </div>
-                        <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--crimson)]">
-                          {formatShortTime(
-                            m.today_fajr_window.window_closes_local
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* TAB 5: POST-QUANTUM AUDIT CHAIN */}
+        {/* ================================================================= */}
+        {/* TAB 7: POST-QUANTUM AUDIT CHAIN                                    */}
+        {/* ================================================================= */}
         {activeTab === "audit" && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--emerald)]/30 bg-[var(--emerald-soft)] p-5">
-              <div className="flex items-center gap-3">
-                <Lock className="h-6 w-6 text-[var(--emerald)]" />
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-[24px] bg-[var(--night)] p-6 text-[var(--ivory)]">
+              <div className="flex items-center gap-4">
+                <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-[var(--slate)] text-[var(--amber)]">
+                  <Lock className="h-6 w-6" />
+                </div>
                 <div>
-                  <h2 className="text-base font-bold text-[var(--emerald)]">
+                  <h2 className="font-display text-base text-[var(--ivory)]">
                     سجل التدقيق غير القابل للتلاعب — NIST FIPS 204 (ML-DSA-65 + SHA3-256)
                   </h2>
-                  <p className="text-xs text-[var(--emerald)]/85">
+                  <p className="mt-1 text-xs text-[var(--muted-dark)]">
                     {auditVerification?.valid
                       ? `تم التحقق رياضياً من جميع الروابط والتواقيع الكمّية بنجاح (${auditVerification.checked} سجلات).`
                       : auditVerification?.reason || "فشل التحقق"}
                   </p>
                 </div>
               </div>
+              <span
+                className={`fajr-pill ${
+                  auditVerification?.valid
+                    ? "fajr-pill-present"
+                    : "fajr-pill-action"
+                }`}
+              >
+                {auditVerification?.valid ? "سلسلة سليمة 100%" : "بحاجة لمراجعة"}
+              </span>
             </div>
 
-            <div className="overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
-              <table className="w-full text-right text-xs">
+            <div className="overflow-x-auto">
+              <table className="fajr-table text-xs">
                 <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--canvas)] text-[var(--ink-muted)]">
-                    <th className="px-4 py-3 font-semibold">#</th>
-                    <th className="px-4 py-3 font-semibold">الإجراء</th>
-                    <th className="px-4 py-3 font-semibold">المنفّذ</th>
-                    <th className="px-4 py-3 font-semibold">هاش SHA3-256</th>
-                    <th className="px-4 py-3 font-semibold">التوقيع الكمّي</th>
-                    <th className="px-4 py-3 font-semibold">الوقت</th>
+                  <tr>
+                    <th>#</th>
+                    <th>الإجراء</th>
+                    <th>المنفّذ</th>
+                    <th>بصمة SHA3-256</th>
+                    <th>التوقيع الكمّي</th>
+                    <th>الوقت</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border)]">
+                <tbody>
                   {auditEntries.map((entry) => (
-                    <tr key={entry.id} className="hover:bg-[var(--canvas)]/60">
-                      <td className="px-4 py-3 font-mono">{entry.id}</td>
-                      <td className="px-4 py-3 font-mono font-bold text-[var(--ink)]">
+                    <tr key={entry.id}>
+                      <td className="font-mono font-bold">{entry.id}</td>
+                      <td className="font-mono font-bold text-[var(--night)]" dir="ltr">
                         {entry.action}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="font-medium">
                         {entry.actor?.name || "النظام"}
                       </td>
-                      <td className="px-4 py-3 font-mono text-[11px] text-[var(--ink-muted)]" dir="ltr">
+                      <td className="font-mono text-[11px] text-[var(--dusk)]" dir="ltr">
                         {entry.entry_hash_sha3.slice(0, 18)}…
                       </td>
-                      <td className="px-4 py-3">
-                        <span className="rounded-md bg-[var(--emerald-soft)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--emerald)]">
+                      <td>
+                        <span className="fajr-pill fajr-pill-present font-mono !text-[11px]">
                           {entry.pqc_alg} ✓
                         </span>
                       </td>
-                      <td className="px-4 py-3 font-mono text-[11px] text-[var(--ink-muted)]">
+                      <td className="font-mono text-[11px] text-[var(--dusk)]">
                         {new Date(entry.created_at).toLocaleString("ar-JO")}
                       </td>
                     </tr>
@@ -1591,37 +1826,24 @@ function StatCard({
   value,
   sub,
   icon,
-  accent,
+  pillClass,
 }: {
   label: string;
   value: number;
   sub: string;
   icon: React.ReactNode;
-  accent?: "gold" | "emerald" | "crimson";
+  pillClass: string;
 }) {
-  const accentRing =
-    accent === "gold"
-      ? "border-[var(--gold)]/30"
-      : accent === "emerald"
-      ? "border-[var(--emerald)]/30"
-      : accent === "crimson"
-      ? "border-[var(--crimson)]/30"
-      : "border-[var(--border)]";
-
   return (
-    <div
-      className={`rounded-2xl border ${accentRing} bg-[var(--surface)] p-5 shadow-2xs`}
-    >
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-[var(--ink-muted)]">
-          {label}
-        </span>
-        {icon}
+    <div className="fajr-card-lift rounded-[24px] bg-[var(--sand-panel)] p-6">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold text-[var(--night)]">{label}</span>
+        <span className={`fajr-pill ${pillClass} !p-2`}>{icon}</span>
       </div>
-      <div className="tabular-nums mt-3 text-3xl font-bold text-[var(--ink)]">
+      <div className="tabular-nums font-display mt-3 text-4xl text-[var(--night)]">
         {value}
       </div>
-      <div className="mt-1 text-xs text-[var(--ink-muted)]">{sub}</div>
+      <div className="mt-1.5 text-xs font-medium text-[var(--dusk)]">{sub}</div>
     </div>
   );
 }

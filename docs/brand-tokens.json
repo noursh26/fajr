@@ -1,0 +1,13 @@
+{
+  "brand": "رجال الفجر",
+  "direction": "rtl",
+  "color": {
+    "night": "#15242F", "slate": "#263D4A", "amber": "#F4BB70",
+    "ivory": "#FFF2D8", "paper": "#F4EAD8", "mutedOnDark": "#BCCECF", "accentOnLight": "#95521E",
+    "present": "#B9DFCD", "pending": "#F4BB70", "actionNeeded": "#F7D1C6", "unrecorded": "#FFF2D8"
+  },
+  "fonts": { "display": "Noto Kufi Arabic Bold", "body": "Noto Sans Arabic" },
+  "radiusPx": { "control": 14, "panel": 24, "pill": 50 },
+  "spacingPx": [4, 8, 12, 16, 24, 32, 48, 64],
+  "statusAr": { "present": "تم التسجيل", "pending": "قيد المراجعة", "actionNeeded": "بحاجة لإجراء", "unrecorded": "لم يُسجَّل بعد" }
+}

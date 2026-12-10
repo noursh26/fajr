@@ -1,12 +1,6 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, IBM_Plex_Sans_Arabic } from "next/font/google";
+import { IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
-
-const arabicSans = IBM_Plex_Sans_Arabic({
-  variable: "--font-arabic",
-  subsets: ["arabic", "latin"],
-  weight: ["400", "500", "600", "700"],
-});
 
 const plexMono = IBM_Plex_Mono({
   variable: "--font-mono",
@@ -15,9 +9,9 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "رجال الفجر — لوحة التحكم والرقابة اللامركزية",
+  title: "رجال الفجر — على الفجر منلتقي",
   description:
-    "لوحة إدارة نظام رجال الفجر للتحقق الأوفلاين واللامركزي، إدارة الثقة المطلقة، شفافية المشرفين، وسجل التدقيق ما بعد الكمي.",
+    "منصّة رجال الفجر لمتابعة حضور صلاة الفجر برفقة وعادة — عمل 100% أوفلاين داخل المسجد مع إجماع لا مركزي وتوثيق ما بعد كمّي.",
 };
 
 export default function RootLayout({
@@ -26,12 +20,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="ar"
-      dir="rtl"
-      className={`${arabicSans.variable} ${plexMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full bg-[var(--canvas)] text-[var(--ink)] font-sans selection:bg-[var(--gold-soft)]">
+    <html lang="ar" dir="rtl" className={`${plexMono.variable} h-full antialiased`}>
+      <body className="min-h-full bg-[var(--paper)] text-[var(--night)] font-sans selection:bg-[var(--amber)]/40">
         {children}
       </body>
     </html>
