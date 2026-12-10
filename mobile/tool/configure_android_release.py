@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Configure Flutter-generated Android Gradle files for signed Release APK builds.
+
+Runs cleanly after `flutter create . --platforms=android --org app.fajr --no-overwrite`
+so CI builds produce a properly signed, R8-shrunk, upgradeable Release APK without
+fragile sed patches.
+"""
+
+from pathlib import Path
+import re
+import sys
+
+
+def patch_app_build_gradle(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+
+    # 1. Ensure Properties & FileInputStream imports + keystoreProperties loader exist
+    header_imports = (
+        "import java.util.Properties\n"
+        "import java.io.FileInputStream\n"
+    )
+    if "import java.util.Properties" not in text:
+        text = header_imports + text
+
+    loader_block = (
+        "\nval keystoreProperties = Properties()\n"
+        "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+        "if (keystorePropertiesFile.exists()) {\n"
+        "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
+        "}\n"
+    )
+    if "keystorePropertiesFile" not in text:
+        # Insert immediately before `android {`
+        text = re.sub(r"\nandroid\s*\{", loader_block + "\nandroid {", text, count=1)
+
+    # 2. Enforce minSdk = 24
+    text = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", text)
+
+    # 3. Inject signingConfigs + hardened release buildType
+    release_block = """    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = if (keystorePropertiesFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }"""
+
+    # Replace generated buildTypes { release { ... } } block
+    pattern = re.compile(
+        r"[ \t]*buildTypes\s*\{\s*release\s*\{[^}]*\}\s*\}",
+        re.MULTILINE | re.DOTALL,
+    )
+    if not pattern.search(text):
+        raise RuntimeError(f"Could not find buildTypes release block in {path}")
+    text = pattern.sub(release_block, text, count=1)
+
+    path.write_text(text, encoding="utf-8")
+    print(f"[configure-release] Patched {path}")
+
+
+def patch_root_build_gradle(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    marker = "// fajr-tflite-jvm11-fix"
+    if marker not in text:
+        snippet = f"""
+{marker}
+subprojects {{
+    if (name == "tflite_flutter") {{
+        tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile::class.java).configureEach {{
+            compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+        }}
+    }}
+}}
+"""
+        path.write_text(text + snippet, encoding="utf-8")
+        print(f"[configure-release] Appended tflite_flutter JVM_11 alignment to {path}")
+
+
+def patch_gradle_properties(path: Path) -> None:
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    line = "kotlin.jvm.target.validation.mode=warning"
+    if line not in text:
+        text = text.rstrip() + "\n" + line + "\n"
+        path.write_text(text, encoding="utf-8")
+        print(f"[configure-release] Updated {path}")
+
+
+def main() -> int:
+    android_dir = Path("android")
+    app_gradle = android_dir / "app" / "build.gradle.kts"
+    root_gradle = android_dir / "build.gradle.kts"
+    gradle_props = android_dir / "gradle.properties"
+
+    if not app_gradle.exists():
+        print(f"ERROR: {app_gradle} not found. Run `flutter create` first.", file=sys.stderr)
+        return 1
+
+    patch_app_build_gradle(app_gradle)
+    patch_root_build_gradle(root_gradle)
+    patch_gradle_properties(gradle_props)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

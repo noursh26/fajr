@@ -407,8 +407,19 @@ export default function AdminShell() {
             </button>
           </form>
 
-          <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3 text-center text-[11px] text-[var(--ink-muted)]">
-            استخدم حساب السوبر أدمن المضبوط في بيئة الخادم (SEED_ADMIN_EMAIL)
+          <div className="mt-6 flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-3 text-xs">
+            <Link
+              href="/download/"
+              className="font-bold text-[var(--emerald)] underline hover:opacity-80"
+            >
+              تحميل تطبيق الأندرويد (APK)
+            </Link>
+            <Link
+              href="/privacy/"
+              className="text-[var(--ink-muted)] underline hover:text-[var(--ink)]"
+            >
+              سياسة الخصوصية
+            </Link>
           </div>
         </div>
       </div>
@@ -513,12 +524,21 @@ export default function AdminShell() {
           <div className="flex items-center justify-between px-1">
             <div>
               <div className="text-xs font-bold">{authUser.name}</div>
-              <Link
-                href="/privacy"
-                className="text-[11px] text-white/55 underline hover:text-white"
-              >
-                سياسة الخصوصية للمتاجر
-              </Link>
+              <div className="flex items-center gap-2.5">
+                <Link
+                  href="/download/"
+                  className="text-[11px] text-[var(--gold)] underline hover:text-white"
+                >
+                  تحميل APK
+                </Link>
+                <span className="text-white/25">•</span>
+                <Link
+                  href="/privacy/"
+                  className="text-[11px] text-white/55 underline hover:text-white"
+                >
+                  الخصوصية
+                </Link>
+              </div>
             </div>
             <button
               type="button"

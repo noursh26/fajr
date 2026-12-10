@@ -43,7 +43,7 @@ jobs:
         run: php artisan test --colors=always
 
   build-admin:
-    name: Build Static Next.js 16 Admin
+    name: Build Static Next.js 16 Admin & Download Page
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -67,7 +67,7 @@ jobs:
           NEXT_PUBLIC_API_BASE_URL: "/api/v1"
         run: npm run build
 
-      - name: Guard against localhost leakage in static bundle
+      - name: Guard static bundle routes and API URL
         run: |
           if grep -rn "127\.0\.0\.1:8000" out/_next/static/chunks/ ; then
             echo "ERROR: Localhost API URL leaked into production static bundle!"
@@ -76,6 +76,7 @@ jobs:
           grep -rq "/api/v1" out/_next/static/chunks/ || { echo "ERROR: Missing /api/v1 in static bundle!"; exit 1; }
           test -f out/index.html
           test -f out/privacy/index.html
+          test -f out/download/index.html
 
       - name: Package static admin artifact
         run: tar -czf ../admin-dist.tar.gz -C out .
@@ -87,10 +88,133 @@ jobs:
           path: admin-dist.tar.gz
           retention-days: 1
 
-  deploy-production:
-    name: Atomic Deploy to Hostinger
+  build-release-apk:
+    name: Build Signed Android Release APK
     runs-on: ubuntu-latest
-    needs: [test-backend, build-admin]
+    if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.repository == 'noursh26/fajr'
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter (stable + cache)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-release-${{ runner.os }}-${{ hashFiles('mobile/pubspec.yaml', 'mobile/tool/configure_android_release.py') }}
+          restore-keys: |
+            gradle-release-${{ runner.os }}-
+
+      - name: Generate Android wrapper & configure Release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          flutter create . --platforms=android --org app.fajr --no-overwrite
+          python3 tool/configure_android_release.py
+
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/app/fajr-release.jks
+          chmod 600 android/app/fajr-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=${KEYSTORE_PASS}
+          keyPassword=${KEY_PASS}
+          keyAlias=${KEY_ALIAS}
+          storeFile=fajr-release.jks
+          EOF
+          chmod 600 android/key.properties
+
+      - name: Analyze, test & build signed Release APK
+        env:
+          API_URL: ${{ vars.FAJR_API_URL || 'https://api.example.com/api/v1' }}
+          BUILD_NUM: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="1.0.${BUILD_NUM}"
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build apk --release \
+            --build-name="${VERSION_NAME}" \
+            --build-number="${BUILD_NUM}" \
+            --dart-define="FAJR_API_URL=${API_URL}"
+
+          APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK_SRC"
+
+          # Verify APK is genuinely signed with our Release certificate (NOT debug!)
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n 1)
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")
+          echo "$VERIFY_OUT"
+          echo "$VERIFY_OUT" | grep -q "CN=Fajr Men" || { echo "ERROR: APK is NOT signed with Fajr Men Release keystore!" >&2; exit 1; }
+
+          # Stage release bundle + release.json manifest
+          mkdir -p ../apk-dist
+          VERSIONED_NAME="fajr-v${VERSION_NAME}.apk"
+          cp "$APK_SRC" "../apk-dist/${VERSIONED_NAME}"
+
+          SIZE_BYTES=$(stat -c%s "$APK_SRC")
+          SIZE_MB=$(python3 -c "print(f'{${SIZE_BYTES}/1048576:.1f} MB')")
+          SHA256=$(sha256sum "$APK_SRC" | awk '{print $1}')
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          python3 - <<PYEOF
+          import json
+          manifest = {
+              "app_name": "رجال الفجر",
+              "version_name": "${VERSION_NAME}",
+              "build_number": int("${BUILD_NUM}"),
+              "build_type": "release",
+              "file_name": "${VERSIONED_NAME}",
+              "latest_file_name": "fajr-latest.apk",
+              "download_url": "/downloads/fajr-latest.apk",
+              "versioned_url": "/downloads/${VERSIONED_NAME}",
+              "size_bytes": int("${SIZE_BYTES}"),
+              "size_mb": "${SIZE_MB}",
+              "sha256": "${SHA256}",
+              "min_android": "Android 7.0+ (API 24)",
+              "commit_short": "${SHORT_SHA}",
+              "built_at_utc": "${BUILT_AT}",
+          }
+          with open("../apk-dist/release.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PYEOF
+
+      - name: Upload signed Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fajr-release-apk
+          path: apk-dist/
+          retention-days: 14
+
+      - name: Shred ephemeral signing keystore
+        if: always()
+        run: rm -f android/app/fajr-release.jks android/key.properties
+
+  deploy-production:
+    name: Atomic Deploy Backend, Admin & Release APK to Hostinger
+    runs-on: ubuntu-latest
+    needs: [test-backend, build-admin, build-release-apk]
     if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.repository == 'noursh26/fajr'
     environment:
       name: production
@@ -101,6 +225,12 @@ jobs:
         with:
           name: admin-static-dist
           path: .
+
+      - name: Download signed Release APK bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: fajr-release-apk
+          path: apk-dist
 
       - name: Configure hardened SSH client (pinned known_hosts)
         env:
@@ -115,7 +245,7 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
-      - name: Upload static admin archive over SCP
+      - name: Upload static admin & signed Release APK over SCP
         env:
           SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
           SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
@@ -123,12 +253,16 @@ jobs:
           APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
         run: |
           set -euo pipefail
+          VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
-            "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp'"
+            "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
           scp -i ~/.ssh/id_deploy -P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
             admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
+            "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/apk/"
 
-      - name: Deploy backend + atomic static frontend swap
+      - name: Deploy backend + atomic static frontend & Release APK swap
         env:
           SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
           SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
@@ -138,9 +272,10 @@ jobs:
           DEPLOY_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
             "${SSH_USER}@${SSH_HOST}" \
-            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' bash -s" <<'REMOTE_EOF'
+            "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' VERSIONED_APK='${VERSIONED_APK}' bash -s" <<'REMOTE_EOF'
           set -euo pipefail
 
           exec 9>"/tmp/fajr-deploy.lock"
@@ -185,7 +320,7 @@ jobs:
           echo "[deploy] Audit result: $AUDIT_JSON"
           echo "$AUDIT_JSON" | grep -q '"valid":true' || { echo "[deploy] ERROR: PQC audit chain verification failed!" >&2; exit 1; }
 
-          echo "[deploy] Staging and publishing static Next.js Admin + LiteSpeed API bridge..."
+          echo "[deploy] Staging and publishing static Next.js Admin + Download Page + LiteSpeed bridge..."
           STAGE_DIR="$APP_DIR/.deploy-tmp/stage-${DEPLOY_SHA}"
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR"
@@ -195,31 +330,47 @@ jobs:
 
           test -f "$STAGE_DIR/index.html"
           test -f "$STAGE_DIR/privacy/index.html"
+          test -f "$STAGE_DIR/download/index.html"
           test -f "$STAGE_DIR/laravel-api.php"
           test -f "$STAGE_DIR/.htaccess"
 
           if command -v rsync >/dev/null 2>&1; then
-            rsync -a --delete "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
+            rsync -a --delete --exclude='downloads' "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
           else
-            find "$PUBLIC_HTML_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+            find "$PUBLIC_HTML_DIR" -mindepth 1 -maxdepth 1 ! -name 'downloads' -exec rm -rf {} +
             cp -a "$STAGE_DIR/." "$PUBLIC_HTML_DIR/"
           fi
 
-          rm -rf "$STAGE_DIR" "$APP_DIR/.deploy-tmp/admin-dist.tar.gz"
-          echo "[deploy] Remote deploy completed cleanly for ${DEPLOY_SHA}."
+          echo "[deploy] Atomically publishing signed Release APK (${VERSIONED_APK}) + release.json..."
+          DL_DIR="${PUBLIC_HTML_DIR}/downloads"
+          mkdir -p "$DL_DIR"
+          mv -f "$APP_DIR/.deploy-tmp/apk/${VERSIONED_APK}" "${DL_DIR}/${VERSIONED_APK}.tmp"
+          mv -f "${DL_DIR}/${VERSIONED_APK}.tmp" "${DL_DIR}/${VERSIONED_APK}"
+          cp -f "${DL_DIR}/${VERSIONED_APK}" "${DL_DIR}/fajr-latest.apk.tmp"
+          mv -f "${DL_DIR}/fajr-latest.apk.tmp" "${DL_DIR}/fajr-latest.apk"
+          mv -f "$APP_DIR/.deploy-tmp/apk/release.json" "${DL_DIR}/release.json.tmp"
+          mv -f "${DL_DIR}/release.json.tmp" "${DL_DIR}/release.json"
+          chmod 644 "${DL_DIR}/${VERSIONED_APK}" "${DL_DIR}/fajr-latest.apk" "${DL_DIR}/release.json"
+
+          # Retain only the 2 most recent versioned APKs (+ fajr-latest.apk) to keep disk tidy
+          (cd "$DL_DIR" && ls -1t fajr-v*.apk 2>/dev/null | tail -n +3 | xargs -r rm -f)
+
+          rm -rf "$STAGE_DIR" "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" "$APP_DIR/.deploy-tmp/apk"
+          echo "[deploy] Remote deploy + Release APK publication completed cleanly for ${DEPLOY_SHA}."
           REMOTE_EOF
 
-      - name: Post-deploy live HTTPS smoke check
+      - name: Post-deploy live HTTPS smoke check (API, Admin, Download & Release APK)
         env:
           HEALTH_URL: ${{ secrets.HOSTINGER_HEALTH_URL }}
         run: |
           set -euo pipefail
           BASE_URL="${HEALTH_URL%/api/v1/health}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
 
           for attempt in 1 2 3 4 5; do
             BODY=$(curl -fsS --max-time 15 "$HEALTH_URL" || true)
             if echo "$BODY" | grep -q '"status":"ok"' && echo "$BODY" | grep -q 'ML-DSA-65 + SHA3-256'; then
-              echo "Health check passed on attempt ${attempt}: $BODY"
+              echo "API health check passed on attempt ${attempt}: $BODY"
               break
             fi
             if [ "$attempt" -eq 5 ]; then
@@ -231,16 +382,33 @@ jobs:
 
           ROOT_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/")
           PRIVACY_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/privacy/")
-          echo "Admin root HTTP ${ROOT_CODE}, Privacy page HTTP ${PRIVACY_CODE}"
+          DOWNLOAD_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/download/")
+          MANIFEST=$(curl -fsS --max-time 15 "${BASE_URL}/downloads/release.json")
+          echo "Release manifest: ${MANIFEST}"
+          echo "$MANIFEST" | grep -q "\"commit_short\": \"${SHORT_SHA}\""
+
+          APK_HEADERS=$(curl -fsSI --max-time 20 "${BASE_URL}/downloads/fajr-latest.apk")
+          echo "$APK_HEADERS"
+          echo "$APK_HEADERS" | grep -qi "application/vnd.android.package-archive"
+          APK_LEN=$(echo "$APK_HEADERS" | awk -F': ' 'tolower($1)=="content-length"{gsub(/\r/,"",$2); print $2}' | tail -n 1)
+          echo "Live Release APK Content-Length: ${APK_LEN} bytes"
+          test "${APK_LEN:-0}" -gt 5000000
+
           test "$ROOT_CODE" -eq 200
           test "$PRIVACY_CODE" -eq 200
+          test "$DOWNLOAD_CODE" -eq 200
+
+          VERSION_NAME=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["version_name"])')
+          SIZE_MB=$(echo "$MANIFEST" | python3 -c 'import sys,json; print(json.load(sys.stdin)["size_mb"])')
 
           {
-            echo "## Production Deployment Succeeded"
+            echo "## Production Deployment & Release APK Succeeded"
             echo "- **Commit:** \`${GITHUB_SHA}\`"
             echo "- **API Health:** \`200 OK\` (\`ML-DSA-65 + SHA3-256\` verified)"
             echo "- **Admin UI (\`/\`):** \`HTTP ${ROOT_CODE}\`"
+            echo "- **Download Page (\`/download/\`):** \`HTTP ${DOWNLOAD_CODE}\`"
             echo "- **Privacy Policy (\`/privacy/\`):** \`HTTP ${PRIVACY_CODE}\`"
+            echo "- **Signed Release APK:** \`v${VERSION_NAME}\` (${SIZE_MB}) — [Direct APK](${BASE_URL}/downloads/fajr-latest.apk)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Shred ephemeral SSH key
