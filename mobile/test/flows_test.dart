@@ -1,8 +1,13 @@
 import 'package:fajr_mobile/app/checkin_engine.dart';
 import 'package:fajr_mobile/core/api/models.dart';
 import 'package:fajr_mobile/design/visuals.dart';
+import 'package:fajr_mobile/features/account/account_screen.dart';
 import 'package:fajr_mobile/features/face/face_scan_screen.dart';
+import 'package:fajr_mobile/features/home/today_screen.dart';
+import 'package:fajr_mobile/features/leaderboard/leaderboard_screen.dart';
+import 'package:fajr_mobile/features/points/points_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
@@ -244,6 +249,74 @@ void main() {
     await tapText(tester, 'مراجعة الحضور');
     await tapText(tester, 'تأكيد');
     expect(backend.calls, contains('cosign:11'));
+    await unmount(tester);
+  });
+
+  testWidgets('switching tabs with animations enabled hides previous pages completely', (tester) async {
+    setPhone(tester, reduceMotion: false);
+    final backend = FakeBackend();
+    await pumpApp(tester, fakeServices(backend: backend, session: demoSession));
+
+    double effectiveOpacityOf(Type screenType) {
+      final element = tester.element(find.byType(screenType, skipOffstage: false));
+      var opacity = 1.0;
+      element.visitAncestorElements((ancestor) {
+        final ro = ancestor.renderObject;
+        if (ro is RenderAnimatedOpacity) {
+          opacity *= ro.opacity.value;
+        } else if (ro is RenderOpacity) {
+          opacity *= ro.opacity;
+        }
+        return true;
+      });
+      return opacity;
+    }
+
+    // Start on Today.
+    expect(find.byType(TodayScreen), findsOneWidget);
+    expect(effectiveOpacityOf(TodayScreen), 1.0);
+
+    // Jump out of order to Account (skipping Points & Leaderboard).
+    await tapText(tester, 'حسابي');
+    expect(find.byType(AccountScreen), findsOneWidget);
+    expect(effectiveOpacityOf(AccountScreen), 1.0);
+    expect(find.byType(TodayScreen), findsNothing);
+    expect(effectiveOpacityOf(TodayScreen), 0.0);
+    final accountState = tester.state(find.byType(AccountScreen, skipOffstage: false));
+
+    // Visit Points (inserted before Account in tab order) — Account state must stay intact and hidden.
+    await tapText(tester, 'نقاطي');
+    expect(find.byType(PointsScreen), findsOneWidget);
+    expect(effectiveOpacityOf(PointsScreen), 1.0);
+    expect(find.byType(TodayScreen), findsNothing);
+    expect(find.byType(AccountScreen), findsNothing);
+    expect(effectiveOpacityOf(AccountScreen), 0.0);
+    expect(tester.state(find.byType(AccountScreen, skipOffstage: false)), same(accountState));
+
+    // Rapidly switch across tabs, then settle on Leaderboard.
+    await tester.tap(find.text('حسابي').last);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('اليوم').last);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('الترتيب').last);
+    await settle(tester);
+
+    expect(find.byType(LeaderboardScreen), findsOneWidget);
+    expect(effectiveOpacityOf(LeaderboardScreen), 1.0);
+    expect(find.byType(TodayScreen), findsNothing);
+    expect(find.byType(PointsScreen), findsNothing);
+    expect(find.byType(AccountScreen), findsNothing);
+    expect(effectiveOpacityOf(TodayScreen), 0.0);
+    expect(effectiveOpacityOf(PointsScreen), 0.0);
+    expect(effectiveOpacityOf(AccountScreen), 0.0);
+
+    // Return to Today (earlier index in Stack) — later tabs must not paint on top.
+    await tapText(tester, 'اليوم');
+    expect(find.byType(TodayScreen), findsOneWidget);
+    expect(effectiveOpacityOf(TodayScreen), 1.0);
+    expect(find.byType(PointsScreen), findsNothing);
+    expect(find.byType(LeaderboardScreen), findsNothing);
+    expect(find.byType(AccountScreen), findsNothing);
     await unmount(tester);
   });
 }

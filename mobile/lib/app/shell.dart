@@ -10,11 +10,12 @@ import '../features/supervisor/supervisor_screen.dart';
 import 'app_scope.dart';
 
 class _Tab {
+  final String id;
   final String label;
   final IconData icon;
   final IconData activeIcon;
   final Widget Function() build;
-  const _Tab(this.label, this.icon, this.activeIcon, this.build);
+  const _Tab(this.id, this.label, this.icon, this.activeIcon, this.build);
 }
 
 /// Signed-in shell: a floating, fully rounded tab bar (solid, no blur) over the tabs.
@@ -29,24 +30,24 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   late int _index = widget.initialIndex;
-  final Set<int> _visited = {};
+  final Set<String> _visited = {};
+  bool _hasSwitched = false;
 
   List<_Tab> _tabs(bool supervisor) => [
-        _Tab('اليوم', Icons.wb_twilight_outlined, Icons.wb_twilight_rounded, () => const TodayScreen()),
-        _Tab('نقاطي', Icons.stars_outlined, Icons.stars_rounded, () => const PointsScreen()),
-        _Tab('الترتيب', Icons.emoji_events_outlined, Icons.emoji_events_rounded, () => const LeaderboardScreen()),
-        if (supervisor) _Tab('الإشراف', Icons.shield_outlined, Icons.shield_rounded, () => const SupervisorScreen()),
-        _Tab('حسابي', Icons.person_outline_rounded, Icons.person_rounded, () => const AccountScreen()),
+        _Tab('today', 'اليوم', Icons.wb_twilight_outlined, Icons.wb_twilight_rounded, () => const TodayScreen()),
+        _Tab('points', 'نقاطي', Icons.stars_outlined, Icons.stars_rounded, () => const PointsScreen()),
+        _Tab('leaderboard', 'الترتيب', Icons.emoji_events_outlined, Icons.emoji_events_rounded, () => const LeaderboardScreen()),
+        if (supervisor) _Tab('supervisor', 'الإشراف', Icons.shield_outlined, Icons.shield_rounded, () => const SupervisorScreen()),
+        _Tab('account', 'حسابي', Icons.person_outline_rounded, Icons.person_rounded, () => const AccountScreen()),
       ];
 
   @override
   Widget build(BuildContext context) {
-    final session = context.services.session.session!;
-    final tabs = _tabs(session.isSupervisor);
+    final isSupervisor = context.services.session.session?.isSupervisor ?? false;
+    final tabs = _tabs(isSupervisor);
     if (_index >= tabs.length) _index = 0;
-    _visited.add(_index);
+    _visited.add(tabs[_index].id);
     final p = FajrPalette.of(context);
-    final reduced = Motion.reduced(context);
 
     return Scaffold(
       backgroundColor: p.background,
@@ -54,24 +55,13 @@ class _AppShellState extends State<AppShell> {
       body: Stack(
         children: [
           for (var i = 0; i < tabs.length; i++)
-            if (_visited.contains(i))
+            if (_visited.contains(tabs[i].id))
               Positioned.fill(
-                child: IgnorePointer(
-                  ignoring: i != _index,
-                  child: TickerMode(
-                    enabled: i == _index,
-                    child: AnimatedOpacity(
-                      opacity: i == _index ? 1 : 0,
-                      duration: reduced ? Duration.zero : const Duration(milliseconds: 220),
-                      curve: Motion.enter,
-                      child: AnimatedSlide(
-                        offset: i == _index ? Offset.zero : const Offset(0, 0.015),
-                        duration: reduced ? Duration.zero : const Duration(milliseconds: 280),
-                        curve: Motion.enter,
-                        child: ExcludeSemantics(excluding: i != _index, child: tabs[i].build()),
-                      ),
-                    ),
-                  ),
+                key: ValueKey(tabs[i].id),
+                child: _TabPane(
+                  active: i == _index,
+                  animateIn: _hasSwitched,
+                  child: tabs[i].build(),
                 ),
               ),
         ],
@@ -82,8 +72,127 @@ class _AppShellState extends State<AppShell> {
         onChanged: (i) {
           if (i == _index) return;
           HapticFeedback.selectionClick();
-          setState(() => _index = i);
+          setState(() {
+            _hasSwitched = true;
+            _index = i;
+          });
         },
+      ),
+    );
+  }
+}
+
+/// Hosts one visited tab so its state and scroll position survive tab switches.
+/// Keeps [TickerMode] inside the transition so muting an inactive tab never freezes
+/// its own exit fade, and moves the tab [Offstage] once faded out.
+class _TabPane extends StatefulWidget {
+  final bool active;
+  final bool animateIn;
+  final Widget child;
+
+  const _TabPane({
+    required this.active,
+    required this.animateIn,
+    required this.child,
+  });
+
+  @override
+  State<_TabPane> createState() => _TabPaneState();
+}
+
+class _TabPaneState extends State<_TabPane> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    reverseDuration: const Duration(milliseconds: 160),
+    value: widget.active && !widget.animateIn ? 1.0 : 0.0,
+  );
+  late final CurvedAnimation _curved = CurvedAnimation(
+    parent: _c,
+    curve: Motion.enter,
+    reverseCurve: Curves.easeOut,
+  );
+  late final Animation<Offset> _slide = Tween<Offset>(
+    begin: const Offset(0, 0.015),
+    end: Offset.zero,
+  ).animate(_curved);
+  bool _initialized = false;
+  bool _reduced = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addStatusListener(_onStatus);
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !widget.active && mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = Motion.reduced(context);
+    if (_initialized) return;
+    _initialized = true;
+    if (widget.active && _c.value < 1.0) {
+      if (_reduced) {
+        _c.value = 1.0;
+      } else {
+        _c.forward();
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _TabPane old) {
+    super.didUpdateWidget(old);
+    if (old.active == widget.active) return;
+    if (_reduced) {
+      _c.value = widget.active ? 1.0 : 0.0;
+    } else if (widget.active) {
+      _c.forward();
+    } else {
+      _c.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.removeStatusListener(_onStatus);
+    _curved.dispose();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final offstage = !widget.active && _c.isDismissed;
+    return Offstage(
+      offstage: offstage,
+      child: IgnorePointer(
+        ignoring: !widget.active,
+        child: ExcludeFocus(
+          excluding: !widget.active,
+          child: ExcludeSemantics(
+            excluding: !widget.active,
+            child: FadeTransition(
+              opacity: _curved,
+              child: ColoredBox(
+                color: FajrPalette.of(context).background,
+                child: SlideTransition(
+                  position: _slide,
+                  child: TickerMode(
+                    enabled: widget.active,
+                    child: widget.child,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
