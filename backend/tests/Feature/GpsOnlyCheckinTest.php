@@ -120,4 +120,42 @@ class GpsOnlyCheckinTest extends TestCase
         $this->assertSame(Checkin::STATUS_APPROVED, $c->status);
         $this->assertTrue((bool) $c->is_test);
     }
+
+    /**
+     * Regression: indoors before dawn the satellite fix often fails while Bluetooth proves the
+     * phone is in the hall. The phone then sends no location; that must not read as "outside
+     * the mosque" (it used to send 0,0 or a stale fix from home and was rejected).
+     */
+    public function test_bluetooth_check_in_without_a_location_fix_is_not_rejected(): void
+    {
+        $u = $this->user('مصلٍّ داخل المسجد');
+        $ms = $this->fajrTs()->getTimestampMs();
+        $this->actingAs($u, 'sanctum')->postJson('/api/v1/sync/outbox', [
+            'self_checkin' => [
+                'gps_lat' => null, 'gps_lng' => null, 'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
+                'self_face_liveness_score' => 0.95, 'primary_method' => 'ble_mesh',
+            ],
+        ])->assertOk();
+
+        $c = Checkin::where('student_id', $u->id)->firstOrFail();
+        $this->assertNotSame(Checkin::STATUS_REJECTED, $c->status);
+        $this->assertNull($c->rejection_reason);
+        $this->assertNull($c->gps_distance_m);
+    }
+
+    public function test_gps_only_without_a_fix_is_rejected_plainly(): void
+    {
+        $u = $this->user('بلا موقع', User::ROLE_COORDINATOR, 1.0, true);
+        $ms = $this->fajrTs()->getTimestampMs();
+        $this->actingAs($u, 'sanctum')->postJson('/api/v1/sync/outbox', [
+            'self_checkin' => [
+                'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
+                'self_face_liveness_score' => 0.95, 'primary_method' => 'gps_only',
+            ],
+        ])->assertOk();
+
+        $c = Checkin::where('student_id', $u->id)->firstOrFail();
+        $this->assertSame(Checkin::STATUS_REJECTED, $c->status);
+        $this->assertSame('gps_fix_missing', $c->rejection_reason);
+    }
 }

@@ -177,8 +177,10 @@ class OfflineSyncController extends Controller
             'self_checkin.idempotency_key' => ['nullable', 'string', 'max:100'],
             // gps_only: one phone alone in the mosque. Same hard GPS gates; see ZeroTrustConsensusService.
             'self_checkin.primary_method' => ['nullable', 'in:ble_mesh,peer_qr,gps_only'],
-            'self_checkin.gps_lat' => ['required_with:self_checkin', 'numeric', 'between:-90,90'],
-            'self_checkin.gps_lng' => ['required_with:self_checkin', 'numeric', 'between:-180,180'],
+            // A Bluetooth or QR check-in may arrive without a location fix (indoors before dawn
+            // a satellite fix often fails): the phone then sends null, never 0,0 or a stale fix.
+            'self_checkin.gps_lat' => ['nullable', 'numeric', 'between:-90,90', 'required_with:self_checkin.gps_lng'],
+            'self_checkin.gps_lng' => ['nullable', 'numeric', 'between:-180,180', 'required_with:self_checkin.gps_lat'],
             'self_checkin.gps_utc_ms' => ['required_with:self_checkin', 'integer'],
             'self_checkin.monotonic_utc_ms' => ['required_with:self_checkin', 'integer'],
             'self_checkin.is_mock_location' => ['nullable', 'boolean'],
@@ -241,12 +243,14 @@ class OfflineSyncController extends Controller
             $monoUtc = CarbonImmutable::createFromTimestampMsUTC((int) $sc['monotonic_utc_ms']);
             $clockDriftSec = abs($gpsUtc->getTimestamp() - $monoUtc->getTimestamp());
 
-            $distanceM = $this->prayerTimes->distanceMeters(
+            $method = $sc['primary_method'] ?? 'ble_mesh';
+            $hasFix = isset($sc['gps_lat'], $sc['gps_lng']);
+            $distanceM = $hasFix ? $this->prayerTimes->distanceMeters(
                 (float) $mosque->latitude,
                 (float) $mosque->longitude,
                 (float) $sc['gps_lat'],
                 (float) $sc['gps_lng']
-            );
+            ) : null;
 
             $windowEval = $this->prayerTimes->evaluateTimestamp(
                 $mosque,
@@ -268,7 +272,12 @@ class OfflineSyncController extends Controller
                 $rejectionReason = 'offline_clock_tampering';
             } elseif (! $windowEval['in_window']) {
                 $rejectionReason = 'outside_30min_fajr_window';
-            } elseif ($distanceM > max(120, (int) $mosque->geofence_radius_m + 30)) {
+            } elseif (! $hasFix && $method === 'gps_only') {
+                // Location is the only evidence of a GPS-only check-in: without a fix there is none.
+                $rejectionReason = 'gps_fix_missing';
+            } elseif ($distanceM !== null && $distanceM > max(120, (int) $mosque->geofence_radius_m + 30)) {
+                // A Bluetooth/QR check-in without a fix skips this gate: its proximity evidence
+                // is the mutual sighting graph, which the mosque quorum decides on.
                 $rejectionReason = 'outside_mosque_geofence';
             } elseif (isset($sc['self_face_liveness_score']) && (float) $sc['self_face_liveness_score'] < 0.65) {
                 $rejectionReason = 'failed_face_liveness';
@@ -291,11 +300,11 @@ class OfflineSyncController extends Controller
             if ($checkin->status !== Checkin::STATUS_APPROVED) {
                 $checkin->mosque_id = $actor->mosque_id ?? $mosque->id;
                 $checkin->checked_in_mosque_id = $mosque->id;
-                $checkin->primary_method = $sc['primary_method'] ?? 'ble_mesh';
+                $checkin->primary_method = $method;
                 $checkin->is_early = $windowEval['is_early'];
                 $checkin->is_test = (bool) $windowEval['is_test'];
-                $checkin->gps_lat = (float) $sc['gps_lat'];
-                $checkin->gps_lng = (float) $sc['gps_lng'];
+                $checkin->gps_lat = $hasFix ? (float) $sc['gps_lat'] : null;
+                $checkin->gps_lng = $hasFix ? (float) $sc['gps_lng'] : null;
                 $checkin->gps_distance_m = $distanceM;
                 $checkin->gps_utc = $gpsUtc;
                 $checkin->monotonic_utc = $monoUtc;

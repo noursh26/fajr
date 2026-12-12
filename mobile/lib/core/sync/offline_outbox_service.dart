@@ -138,6 +138,8 @@ class OfflineOutboxService {
         return 'تم التسجيل خارج نافذة صلاة الفجر المسموحة.';
       case 'outside_mosque_geofence':
         return 'موقعك لم يكن داخل نطاق المسجد وقت التسجيل.';
+      case 'gps_fix_missing':
+        return 'لم يتوفر موقعك (GPS) وقت التسجيل — اقترب من باب المسجد وأعد المحاولة.';
       case 'mock_location_detected':
         return 'تم رصد تطبيق موقع وهمي على الجهاز.';
       case 'offline_clock_tampering':
