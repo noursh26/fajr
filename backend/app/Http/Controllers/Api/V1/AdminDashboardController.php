@@ -135,9 +135,10 @@ class AdminDashboardController extends Controller
             'calc_method' => ['nullable', 'string', 'max:32'],
             'adhan_offset_min' => ['nullable', 'integer', 'between:-15,15'],
             'iqamah_offset_min' => ['nullable', 'integer', 'between:5,45'],
+            'status' => ['nullable', 'in:active,inactive'],
         ]);
 
-        $mosque = Mosque::create($validated);
+        $mosque = Mosque::create(array_filter($validated, fn ($v) => $v !== null));
 
         $this->audit->record(
             action: 'mosque_created',

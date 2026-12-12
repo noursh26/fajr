@@ -51,6 +51,7 @@ class Checkin extends Model
             'cumulative_witness_weight' => 'float',
             'confidence_score' => 'float',
             'is_early' => 'boolean',
+            'is_test' => 'boolean',
             'points_breakdown' => 'array',
             'gps_lat' => 'float',
             'gps_lng' => 'float',

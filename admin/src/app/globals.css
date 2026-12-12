@@ -338,3 +338,191 @@ h3,
     transform: none;
   }
 }
+
+/* ======================================================================
+ * Full-control console primitives (2026-12-12)
+ * Every animation maps to a state: entering, working, succeeded, refused,
+ * live/counting down. Nothing moves just to move.
+ * ====================================================================== */
+
+.fajr-input {
+  min-height: 2.75rem;
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--ivory);
+  padding: 0.6rem 0.9rem;
+  font-size: 0.875rem;
+  color: var(--night);
+  outline: none;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.fajr-input:focus {
+  border-color: var(--accent-light);
+  box-shadow: 0 0 0 3px rgba(244, 187, 112, 0.35);
+}
+.fajr-input[aria-invalid="true"] {
+  border-color: var(--crimson);
+  box-shadow: 0 0 0 3px rgba(143, 45, 33, 0.15);
+}
+
+.fajr-btn {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 14px;
+  padding: 0.6rem 1.1rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  touch-action: manipulation;
+  transition:
+    transform var(--duration-fast) var(--ease-enter),
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.fajr-btn:active:not(:disabled) {
+  transition-duration: 0ms;
+  transform: scale(0.97);
+}
+.fajr-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.fajr-btn-primary {
+  background: var(--amber);
+  color: var(--night);
+}
+.fajr-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+.fajr-btn-dark {
+  background: var(--night);
+  color: var(--ivory);
+}
+.fajr-btn-ghost {
+  background: var(--sand-panel);
+  color: var(--night);
+}
+.fajr-btn-ghost:hover:not(:disabled) {
+  background: var(--border);
+}
+.fajr-btn-danger {
+  background: var(--crimson);
+  color: #fff;
+}
+
+@keyframes fajrFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.fajr-fade-in {
+  animation: fajrFadeIn 200ms ease both;
+}
+
+/* Drawer slides in from the reading-start edge (right in RTL). */
+@keyframes fajrDrawerIn {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+[dir="ltr"] .fajr-drawer-enter { animation-name: fajrDrawerInLtr; }
+@keyframes fajrDrawerInLtr {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+.fajr-drawer-enter {
+  animation: fajrDrawerIn 320ms var(--ease-enter) both;
+}
+
+/* Success: card settles. Error: one decisive horizontal shake. */
+@keyframes fajrToastSettle {
+  0% { opacity: 0; transform: translateY(14px) scale(0.96); }
+  70% { opacity: 1; transform: translateY(-2px) scale(1.01); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes fajrShakeX {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(2px); }
+}
+.fajr-toast-settle { animation: fajrToastSettle 380ms var(--ease-enter) both; }
+.fajr-toast-shake { animation: fajrToastSettle 240ms var(--ease-enter) both, fajrShakeX 420ms 200ms ease both; }
+.fajr-shake-x { animation: fajrShakeX 420ms ease both; }
+
+@keyframes fajrToastTimer {
+  from { width: 100%; }
+  to { width: 0%; }
+}
+
+/* A check that is drawn, not shown: "it is done". */
+@keyframes fajrDrawCheck {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+.fajr-draw-check {
+  stroke-dasharray: 24;
+  animation: fajrDrawCheck 420ms 80ms var(--ease-enter) both;
+}
+
+/* Loading placeholder: light passes over it like dawn over a wall. */
+@keyframes fajrShimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+.fajr-skeleton {
+  background: linear-gradient(100deg, var(--sand-panel) 30%, #f1e6d1 50%, var(--sand-panel) 70%);
+  background-size: 200% 100%;
+  animation: fajrShimmer 1.4s linear infinite;
+}
+
+/* Test mode is "live": a breathing amber dot. */
+@keyframes fajrLiveDot {
+  0% { box-shadow: 0 0 0 0 rgba(244, 187, 112, 0.7); }
+  70% { box-shadow: 0 0 0 10px rgba(244, 187, 112, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(244, 187, 112, 0); }
+}
+.fajr-live-dot {
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 9999px;
+  background: var(--amber);
+  animation: fajrLiveDot 1.6s ease-out infinite;
+}
+
+/* Rows that leave the list collapse instead of vanishing. */
+@keyframes fajrRowOut {
+  to { opacity: 0; transform: translateX(-24px); }
+}
+.fajr-row-out { animation: fajrRowOut 260ms var(--ease-press) forwards; }
+
+/* Map: pin drops into place when a location is chosen. */
+@keyframes fajrPinDrop {
+  0% { transform: translateY(-26px) scale(0.9); opacity: 0; }
+  60% { transform: translateY(2px) scale(1.04); opacity: 1; }
+  100% { transform: translateY(0) scale(1); }
+}
+.fajr-map-pin { background: transparent; border: none; }
+.fajr-map-pin > div { animation: fajrPinDrop 420ms var(--ease-enter) both; transform-origin: 50% 100%; }
+.leaflet-container { font-family: var(--font-sans); border-radius: 18px; isolation: isolate; z-index: 0; }
+.leaflet-control-attribution { font-size: 9px !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fajr-fade-in,
+  .fajr-drawer-enter,
+  .fajr-toast-settle,
+  .fajr-toast-shake,
+  .fajr-shake-x,
+  .fajr-draw-check,
+  .fajr-row-out,
+  .fajr-map-pin > div {
+    animation: none !important;
+  }
+  .fajr-skeleton,
+  .fajr-live-dot {
+    animation-duration: 0s;
+  }
+}
