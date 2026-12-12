@@ -7,7 +7,6 @@ import {
   Building2,
   CalendarCog,
   CheckCircle2,
-  Clock,
   Download,
   Eye,
   Flag,
@@ -19,7 +18,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -36,6 +34,10 @@ import {
   UserItem,
 } from "@/lib/api";
 import PointsPanel from "./PointsPanel";
+import MosquesPanel from "./admin/MosquesPanel";
+import UserDrawer from "./admin/UserDrawer";
+import { AddCheckinDrawer, CreateCampaignDrawer, DeleteCampaignDialog, EditCheckinDrawer } from "./admin/RecordDialogs";
+import { ToastProvider, useToast } from "./admin/ui";
 import TrustOverrideModal from "./TrustOverrideModal";
 import { DawnMotivationBanner, resolveFajrTier } from "./ui/FajrMotivationWidgets";
 
@@ -51,18 +53,6 @@ type TabId =
 
 const TOKEN_STORAGE_KEY = "fajr_admin_token";
 const USER_STORAGE_KEY = "fajr_admin_user";
-
-function formatShortTime(iso?: string | null): string {
-  if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleTimeString("ar-JO", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
-}
 
 function ageLabel(age: string): string {
   switch (age) {
@@ -122,6 +112,14 @@ function checkinStatusMeta(status: string): { label: string; pillClass: string }
 }
 
 export default function AdminShell() {
+  return (
+    <ToastProvider>
+      <AdminConsole />
+    </ToastProvider>
+  );
+}
+
+function AdminConsole() {
   const [token, setToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
@@ -141,10 +139,6 @@ export default function AdminShell() {
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [freezes, setFreezes] = useState<StreakFreezeItem[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditChainItem[]>([]);
-  const [editingMosqueId, setEditingMosqueId] = useState<number | null>(null);
-  const [editAdhanOffset, setEditAdhanOffset] = useState("0");
-  const [editIqamahOffset, setEditIqamahOffset] = useState("20");
-  const [editRadius, setEditRadius] = useState("100");
   const [auditVerification, setAuditVerification] = useState<{
     valid: boolean;
     checked: number;
@@ -154,15 +148,18 @@ export default function AdminShell() {
   const [loading, setLoading] = useState(false);
   const [loadedUsersKey, setLoadedUsersKey] = useState<string | null>(null);
   const [usersRefreshTick, setUsersRefreshTick] = useState(0);
-  const [toast, setToast] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState("");
+    const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
 
   // Modals & UI drawers
   const [trustTarget, setTrustTarget] = useState<UserItem | null>(null);
+  const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [editCheckin, setEditCheckin] = useState<CheckinExplorerItem | null>(null);
+  const [showAddCheckin, setShowAddCheckin] = useState(false);
+  const [showNewCampaign, setShowNewCampaign] = useState(false);
+  const [deleteCampaign, setDeleteCampaign] = useState<CampaignItem | null>(null);
   const [showAddUser, setShowAddUser] = useState(false);
-  const [showAddMosque, setShowAddMosque] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // New user form
@@ -173,12 +170,6 @@ export default function AdminShell() {
   const [newUserHasPhone, setNewUserHasPhone] = useState(false);
   const [newUserPin, setNewUserPin] = useState("1234");
 
-  // New mosque form
-  const [newMosqueName, setNewMosqueName] = useState("");
-  const [newMosqueCity, setNewMosqueCity] = useState("عمّان");
-  const [newMosqueLat, setNewMosqueLat] = useState("31.9539");
-  const [newMosqueLng, setNewMosqueLng] = useState("35.9106");
-  const [newMosqueIqamah, setNewMosqueIqamah] = useState("20");
 
   useEffect(() => {
     let active = true;
@@ -201,10 +192,11 @@ export default function AdminShell() {
     };
   }, []);
 
-  const showNotice = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 5000);
-  }, []);
+  const pushToast = useToast();
+  const showNotice = useCallback(
+    (msg: string, kind: "success" | "error" | "info" | "ok" = "success") => pushToast(kind === "ok" ? "success" : kind, msg),
+    [pushToast]
+  );
 
   // Debounce user search input so typing batches keystrokes instead of firing on every character.
   useEffect(() => {
@@ -242,7 +234,7 @@ export default function AdminShell() {
         );
       } catch (err) {
         showNotice(
-          err instanceof Error ? err.message : "فشل تحميل البيانات من الخادم."
+          err instanceof Error ? err.message : "فشل تحميل البيانات من الخادم.", "error"
         );
       } finally {
         setLoading(false);
@@ -281,7 +273,7 @@ export default function AdminShell() {
         }
         setLoadedUsersKey(usersQueryKey);
         showNotice(
-          err instanceof Error ? err.message : "فشل تحميل قائمة المستخدمين."
+          err instanceof Error ? err.message : "فشل تحميل قائمة المستخدمين.", "error"
         );
       });
     return () => controller.abort();
@@ -297,6 +289,18 @@ export default function AdminShell() {
       active = false;
     };
   }, [token, loadAll]);
+
+  useEffect(() => {
+    const onExpired = () => {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(USER_STORAGE_KEY);
+      setToken(null);
+      setAuthUser(null);
+      setLoginError("انتهت الجلسة — سجّل الدخول من جديد.");
+    };
+    window.addEventListener("fajr:session-expired", onExpired);
+    return () => window.removeEventListener("fajr:session-expired", onExpired);
+  }, []);
 
   const refreshAll = useCallback(() => {
     if (!token) return;
@@ -349,45 +353,7 @@ export default function AdminShell() {
       showNotice("تم إضافة الحساب بدرجة ثقة أولية 10% وتوثيقه كمّياً.");
       refreshAll();
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "فشل إضافة الحساب.");
-    }
-  }
-
-  async function handleCreateMosque(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token) return;
-    try {
-      await fajrApi.createMosque(token, {
-        name: newMosqueName.trim(),
-        city: newMosqueCity.trim(),
-        latitude: Number(newMosqueLat),
-        longitude: Number(newMosqueLng),
-        geofence_radius_m: 100,
-        iqamah_offset_min: Number(newMosqueIqamah),
-        calc_method: "JORDAN",
-      });
-      setNewMosqueName("");
-      setShowAddMosque(false);
-      showNotice("تمت إضافة المسجد وحساب نافذة صلاة الفجر بنجاح.");
-      loadAll(token);
-    } catch (err) {
-      showNotice(err instanceof Error ? err.message : "فشل إضافة المسجد.");
-    }
-  }
-
-  async function handleSaveMosqueEdit(mosqueId: number) {
-    if (!token) return;
-    try {
-      await fajrApi.updateMosque(token, mosqueId, {
-        adhan_offset_min: Number(editAdhanOffset),
-        iqamah_offset_min: Number(editIqamahOffset),
-        geofence_radius_m: Number(editRadius),
-      });
-      setEditingMosqueId(null);
-      showNotice("تم حفظ ضبط المسجد وتحديث نافذة الفجر بنجاح.");
-      loadAll(token);
-    } catch (err) {
-      showNotice(err instanceof Error ? err.message : "فشل تحديث إعدادات المسجد.");
+      showNotice(err instanceof Error ? err.message : "فشل إضافة الحساب.", "error");
     }
   }
 
@@ -398,7 +364,7 @@ export default function AdminShell() {
       showNotice(decision === "approved" ? "تم قبول عذر تجميد السلسلة." : "تم رفض طلب التجميد.");
       loadAll(token);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "فشل تحديث الطلب.");
+      showNotice(err instanceof Error ? err.message : "فشل تحديث الطلب.", "error");
     }
   }
 
@@ -412,7 +378,7 @@ export default function AdminShell() {
       showNotice("تم حفظ قواعد الحملة وتوثيق التعديل في السجل الكمّي.");
       loadAll(token);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "فشل تحديث الحملة.");
+      showNotice(err instanceof Error ? err.message : "فشل تحديث الحملة.", "error");
     }
   }
 
@@ -437,7 +403,7 @@ export default function AdminShell() {
       );
       loadAll(token);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "تعذر تنفيذ القرار.");
+      showNotice(err instanceof Error ? err.message : "تعذر تنفيذ القرار.", "error");
     }
   }
 
@@ -793,23 +759,6 @@ export default function AdminShell() {
           </div>
         </header>
 
-        {toast && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fajr-pop-in mb-4 flex items-center justify-between rounded-[18px] bg-[var(--present)] px-5 py-3.5 text-sm font-bold text-[var(--night)] sm:mb-6"
-          >
-            <span>{toast}</span>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              className="fajr-press min-h-10 px-2 text-xs underline underline-offset-4"
-            >
-              إخفاء
-            </button>
-          </div>
-        )}
-
         {/* ================================================================= */}
         {/* TAB 1: OVERVIEW                                                    */}
         {/* ================================================================= */}
@@ -876,7 +825,6 @@ export default function AdminShell() {
                       type="button"
                       onClick={() => {
                         setActiveTab("mosques");
-                        setShowAddMosque(true);
                       }}
                       className="fajr-press min-h-11 w-full shrink-0 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
                     >
@@ -1050,6 +998,15 @@ export default function AdminShell() {
                 <h2 className="font-display text-lg text-[var(--night)]">
                   سجلات الحضور الحية
                 </h2>
+                <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddCheckin(true)}
+                  className="fajr-press inline-flex min-h-11 items-center gap-2 rounded-[14px] bg-[var(--amber)] px-4 py-2 text-xs font-bold text-[var(--night)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  إضافة حضور يدوياً
+                </button>
                 <button
                   type="button"
                   onClick={() => token && fajrApi.downloadAttendanceCsv(token)}
@@ -1058,6 +1015,7 @@ export default function AdminShell() {
                   <Download className="h-3.5 w-3.5 text-[var(--amber)]" />
                   تصدير Excel (CSV)
                 </button>
+                </div>
               </div>
 
               {checkins.length === 0 ? (
@@ -1070,7 +1028,7 @@ export default function AdminShell() {
                     {checkins.map((c) => {
                       const st = checkinStatusMeta(c.status);
                       return (
-                        <div key={c.id} className="space-y-2.5 rounded-[20px] bg-[var(--ivory)] p-4">
+                        <button type="button" key={c.id} onClick={() => setEditCheckin(c)} className="fajr-press block w-full space-y-2.5 rounded-[20px] bg-[var(--ivory)] p-4 text-start">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
                               <div className="font-bold text-[var(--night)]">{c.student?.name || `#${c.id}`}</div>
@@ -1078,7 +1036,10 @@ export default function AdminShell() {
                                 {ageLabel(c.student?.age_group || "child")} · {c.checked_in_mosque?.name || "—"}
                               </div>
                             </div>
-                            <span className={`fajr-pill ${st.pillClass}`}>{st.label}</span>
+                            <span className="flex items-center gap-1">
+                              {c.is_test ? <span className="fajr-pill fajr-pill-pending">تجريبي</span> : null}
+                              <span className={`fajr-pill ${st.pillClass}`}>{st.label}</span>
+                            </span>
                           </div>
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-xs">
                             <span className="text-[var(--dusk)]">{methodLabel(c.primary_method)} · <span dir="ltr" className="font-mono">{c.fajr_date}</span></span>
@@ -1087,7 +1048,7 @@ export default function AdminShell() {
                               <span className="tabular-nums font-mono font-bold text-[var(--emerald)]">+{c.points_awarded}</span>
                             </div>
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -1101,6 +1062,7 @@ export default function AdminShell() {
                         <th>الثقة</th>
                         <th>النقاط</th>
                         <th>الحالة</th>
+                        <th><span className="sr-only">إجراءات</span></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1137,9 +1099,21 @@ export default function AdminShell() {
                               +{c.points_awarded}
                             </td>
                             <td>
-                              <span className={`fajr-pill ${st.pillClass}`}>
-                                {st.label}
+                              <span className="flex flex-wrap items-center gap-1">
+                                {c.is_test ? <span className="fajr-pill fajr-pill-pending">تجريبي</span> : null}
+                                <span className={`fajr-pill ${st.pillClass}`}>
+                                  {st.label}
+                                </span>
                               </span>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                onClick={() => setEditCheckin(c)}
+                                className="fajr-press rounded-[12px] bg-[var(--sand-panel)] px-3 py-1.5 text-xs font-bold text-[var(--night)] hover:bg-[var(--border)]"
+                              >
+                                تعديل
+                              </button>
                             </td>
                           </tr>
                         );
@@ -1428,15 +1402,24 @@ export default function AdminShell() {
                         {pct}%
                       </span>
                     </div>
-                    {u.role !== "super_admin" && (
+                    <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => setTrustTarget(u)}
-                        className="fajr-press min-h-11 w-full rounded-[12px] bg-[var(--night)] px-4 py-2.5 text-xs font-bold text-[var(--ivory)]"
+                        onClick={() => setEditUserId(u.id)}
+                        className="fajr-press min-h-11 rounded-[12px] bg-[var(--amber)] px-4 py-2.5 text-xs font-bold text-[var(--night)]"
                       >
-                        تعديل الثقة / القائمة المطلقة
+                        تعديل / حذف
                       </button>
-                    )}
+                      {u.role !== "super_admin" && (
+                        <button
+                          type="button"
+                          onClick={() => setTrustTarget(u)}
+                          className="fajr-press min-h-11 rounded-[12px] bg-[var(--night)] px-4 py-2.5 text-xs font-bold text-[var(--ivory)]"
+                        >
+                          الثقة
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -1517,15 +1500,24 @@ export default function AdminShell() {
                           )}
                         </td>
                         <td>
-                          {u.role !== "super_admin" && (
+                          <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setTrustTarget(u)}
-                              className="rounded-[12px] bg-[var(--night)] px-3.5 py-2 text-xs font-bold text-[var(--ivory)] transition hover:bg-[var(--slate)]"
+                              onClick={() => setEditUserId(u.id)}
+                              className="fajr-press rounded-[12px] bg-[var(--amber)] px-3.5 py-2 text-xs font-bold text-[var(--night)]"
                             >
-                              تعديل الثقة / المطلقة
+                              تعديل
                             </button>
-                          )}
+                            {u.role !== "super_admin" && (
+                              <button
+                                type="button"
+                                onClick={() => setTrustTarget(u)}
+                                className="fajr-press rounded-[12px] bg-[var(--night)] px-3.5 py-2 text-xs font-bold text-[var(--ivory)] transition hover:bg-[var(--slate)]"
+                              >
+                                الثقة
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1546,9 +1538,18 @@ export default function AdminShell() {
         {activeTab === "campaigns" && (
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <section className="space-y-4">
-              <h2 className="font-display text-lg text-[var(--night)]">
-                إعدادات الحملة النشطة
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-lg text-[var(--night)]">
+                  الحملات
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowNewCampaign(true)}
+                  className="fajr-press inline-flex min-h-11 items-center gap-2 rounded-[14px] bg-[var(--amber)] px-4 py-2 text-xs font-bold text-[var(--night)]"
+                >
+                  <Plus className="h-3.5 w-3.5" /> حملة جديدة
+                </button>
+              </div>
               {campaigns.map((c) => (
                 <div
                   key={c.id}
@@ -1563,9 +1564,37 @@ export default function AdminShell() {
                         {String(c.starts_at).slice(0, 10)} → {String(c.ends_at).slice(0, 10)}
                       </div>
                     </div>
-                    <span className="fajr-pill fajr-pill-present">
-                      {c.status === "active" ? "حملة نشطة" : c.status}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`fajr-pill ${c.status === "active" ? "fajr-pill-present" : c.status === "draft" ? "fajr-pill-pending" : "fajr-pill-unrecorded"}`}>
+                        {c.status === "active" ? "حملة نشطة" : c.status === "draft" ? "مسودة" : "مؤرشفة"}
+                      </span>
+                      {c.status !== "active" && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateCampaignField(c.id, { status: "active" })}
+                          className="fajr-press rounded-[12px] bg-[var(--night)] px-3 py-1.5 text-xs font-bold text-[var(--ivory)]"
+                        >
+                          تفعيل
+                        </button>
+                      )}
+                      {c.status === "active" && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateCampaignField(c.id, { status: "archived" })}
+                          className="fajr-press rounded-[12px] bg-[var(--sand-panel)] px-3 py-1.5 text-xs font-bold text-[var(--night)]"
+                        >
+                          أرشفة
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDeleteCampaign(c)}
+                        aria-label={`حذف ${c.name}`}
+                        className="fajr-press rounded-[12px] bg-[var(--crimson-soft)] px-3 py-1.5 text-xs font-bold text-[var(--crimson)]"
+                      >
+                        حذف
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1682,6 +1711,33 @@ export default function AdminShell() {
                           {f.status === "approved" ? "تم القبول" : "مرفوض"}
                         </span>
                       )}
+                      <div className="mt-2 flex gap-1.5">
+                        {f.status !== "pending" && (
+                          <button
+                            type="button"
+                            onClick={() => handleDecideFreeze(f.id, f.status === "approved" ? "rejected" : "approved")}
+                            className="fajr-press rounded-[10px] bg-[var(--sand-panel)] px-2.5 py-1 text-[11px] font-bold text-[var(--night)]"
+                          >
+                            {f.status === "approved" ? "تحويل إلى رفض" : "تحويل إلى قبول"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!token) return;
+                            try {
+                              await fajrApi.deleteStreakFreeze(token, f.id);
+                              showNotice("حُذف طلب العذر وأعيد حساب التتابع.");
+                              refreshAll();
+                            } catch (err) {
+                              showNotice(err instanceof Error ? err.message : "تعذّر الحذف.", "error");
+                            }
+                          }}
+                          className="fajr-press rounded-[10px] bg-[var(--crimson-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--crimson)]"
+                        >
+                          حذف
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -1780,244 +1836,8 @@ export default function AdminShell() {
         {/* ================================================================= */}
         {/* TAB 6: MOSQUES & FAJR WINDOWS                                      */}
         {/* ================================================================= */}
-        {activeTab === "mosques" && (
-          <div className="space-y-6">
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowAddMosque(!showAddMosque)}
-                className="fajr-press inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
-              >
-                <Plus className="h-4 w-4 shrink-0" />
-                إضافة مسجد جديد
-              </button>
-            </div>
-
-            {showAddMosque && (
-              <form
-                onSubmit={handleCreateMosque}
-                className="grid grid-cols-1 gap-3.5 rounded-[24px] bg-[var(--sand-panel)] p-5 sm:p-6 md:grid-cols-3"
-              >
-                <div className="space-y-1">
-                  <label htmlFor="new-mosque-name" className="block text-xs font-bold text-[var(--night)]">
-                    اسم المسجد
-                  </label>
-                  <input
-                    id="new-mosque-name"
-                    required
-                    value={newMosqueName}
-                    onChange={(e) => setNewMosqueName(e.target.value)}
-                    placeholder="اسم المسجد"
-                    className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="new-mosque-city" className="block text-xs font-bold text-[var(--night)]">
-                    المدينة
-                  </label>
-                  <input
-                    id="new-mosque-city"
-                    required
-                    value={newMosqueCity}
-                    onChange={(e) => setNewMosqueCity(e.target.value)}
-                    placeholder="المدينة"
-                    className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 text-base sm:text-sm"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="new-mosque-iqamah" className="block text-xs font-bold text-[var(--night)]">
-                    دقائق الإقامة بعد الأذان
-                  </label>
-                  <input
-                    id="new-mosque-iqamah"
-                    required
-                    value={newMosqueIqamah}
-                    onChange={(e) => setNewMosqueIqamah(e.target.value)}
-                    placeholder="20"
-                    className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
-                    dir="ltr"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="new-mosque-lat" className="block text-xs font-bold text-[var(--night)]">
-                    خط العرض (Latitude)
-                  </label>
-                  <input
-                    id="new-mosque-lat"
-                    required
-                    value={newMosqueLat}
-                    onChange={(e) => setNewMosqueLat(e.target.value)}
-                    placeholder="31.9539"
-                    className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
-                    dir="ltr"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="new-mosque-lng" className="block text-xs font-bold text-[var(--night)]">
-                    خط الطول (Longitude)
-                  </label>
-                  <input
-                    id="new-mosque-lng"
-                    required
-                    value={newMosqueLng}
-                    onChange={(e) => setNewMosqueLng(e.target.value)}
-                    placeholder="35.9106"
-                    className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
-                    dir="ltr"
-                  />
-                </div>
-                <div className="flex items-end justify-end gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowAddMosque(false)}
-                    className="min-h-11 flex-1 rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)] sm:flex-none"
-                  >
-                    إلغاء
-                  </button>
-                  <button
-                    type="submit"
-                    className="min-h-11 flex-1 rounded-[14px] bg-[var(--night)] px-5 py-2.5 text-sm font-bold text-[var(--amber)] sm:flex-none"
-                  >
-                    حفظ المسجد
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {mosques.length === 0 ? (
-              <div className="rounded-[24px] bg-[var(--ivory)] p-8 text-center">
-                <h3 className="font-display text-lg text-[var(--night)]">
-                  ابدأ بإضافة أول مسجد في الحملة
-                </h3>
-                <p className="mt-1.5 text-sm text-[var(--dusk)]">
-                  بعد إدخال إحداثيات المسجد، تُحسب نافذة الـ 30 دقيقة بعد أذان الفجر تلقائياً وتُرسل للهواتف للعمل أوفلاين.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {mosques.map((m) => (
-                  <div
-                    key={m.id}
-                    className="rounded-[24px] bg-[var(--ivory)] p-6"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="font-display text-lg text-[var(--night)]">
-                          {m.name}
-                        </h3>
-                        <p className="mt-0.5 text-xs text-[var(--dusk)]">
-                          {m.city} · النطاق: {m.geofence_radius_m}م · الحساب:{" "}
-                          {m.calc_method}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="fajr-pill fajr-pill-pending">
-                          {m.absolute_anchors_count || 0} ثقة مطلقة
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingMosqueId(editingMosqueId === m.id ? null : m.id);
-                            setEditAdhanOffset(String(m.adhan_offset_min));
-                            setEditIqamahOffset(String(m.iqamah_offset_min));
-                            setEditRadius(String(m.geofence_radius_m));
-                          }}
-                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[12px] bg-[var(--sand-panel)] text-[var(--night)] hover:brightness-95"
-                          title="ضبط الإقامة والإزاحة والنطاق"
-                          aria-label={`ضبط إعدادات ${m.name}`}
-                        >
-                          <SlidersHorizontal className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {editingMosqueId === m.id && (
-                      <div className="mt-4 grid grid-cols-3 gap-2.5 rounded-[18px] bg-[var(--sand-panel)] p-4 text-xs">
-                        <label className="space-y-1 font-bold">
-                          <span>إزاحة الأذان (د)</span>
-                          <input
-                            type="number"
-                            value={editAdhanOffset}
-                            onChange={(e) => setEditAdhanOffset(e.target.value)}
-                            className="min-h-10 w-full rounded-[10px] bg-[var(--ivory)] px-2.5 py-1.5 font-mono"
-                            dir="ltr"
-                          />
-                        </label>
-                        <label className="space-y-1 font-bold">
-                          <span>الإقامة (د)</span>
-                          <input
-                            type="number"
-                            value={editIqamahOffset}
-                            onChange={(e) => setEditIqamahOffset(e.target.value)}
-                            className="min-h-10 w-full rounded-[10px] bg-[var(--ivory)] px-2.5 py-1.5 font-mono"
-                            dir="ltr"
-                          />
-                        </label>
-                        <label className="space-y-1 font-bold">
-                          <span>النطاق (م)</span>
-                          <input
-                            type="number"
-                            value={editRadius}
-                            onChange={(e) => setEditRadius(e.target.value)}
-                            className="min-h-10 w-full rounded-[10px] bg-[var(--ivory)] px-2.5 py-1.5 font-mono"
-                            dir="ltr"
-                          />
-                        </label>
-                        <div className="col-span-3 flex justify-end gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => setEditingMosqueId(null)}
-                            className="min-h-10 rounded-[10px] bg-[var(--ivory)] px-3 py-1.5 font-bold"
-                          >
-                            إلغاء
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSaveMosqueEdit(m.id)}
-                            className="min-h-10 rounded-[10px] bg-[var(--night)] px-3.5 py-1.5 font-bold text-[var(--amber)]"
-                          >
-                            حفظ الضبط
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {m.today_fajr_window && (
-                      <div className="mt-5 grid grid-cols-3 gap-2.5 rounded-[18px] bg-[var(--sand-panel)] p-3.5 text-center">
-                        <div>
-                          <div className="text-[11px] text-[var(--dusk)]">
-                            أذان الفجر
-                          </div>
-                          <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--night)]">
-                            {formatShortTime(m.today_fajr_window.adhan_local)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-[var(--dusk)]">
-                            الإقامة (+5 ن)
-                          </div>
-                          <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--emerald)]">
-                            {formatShortTime(m.today_fajr_window.iqamah_local)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--dusk)]">
-                            <Clock className="h-3 w-3" />
-                            إغلاق النافذة
-                          </div>
-                          <div className="tabular-nums mt-0.5 font-mono text-sm font-bold text-[var(--accent-light)]">
-                            {formatShortTime(
-                              m.today_fajr_window.window_closes_local
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {activeTab === "mosques" && token && (
+          <MosquesPanel token={token} mosques={mosques} loading={loading} onChanged={refreshAll} />
         )}
 
         {/* ================================================================= */}
@@ -2123,6 +1943,36 @@ export default function AdminShell() {
           </div>
         )}
       </main>
+
+      {editUserId !== null && token && authUser && (
+        <UserDrawer
+          token={token}
+          userId={editUserId}
+          mosques={mosques}
+          currentAdminId={authUser.id}
+          onClose={() => setEditUserId(null)}
+          onChanged={refreshAll}
+          onOpenTrust={() => {
+            const target = users.find((x) => x.id === editUserId);
+            if (target && target.role !== "super_admin") {
+              setEditUserId(null);
+              setTrustTarget(target);
+            }
+          }}
+        />
+      )}
+      {showAddCheckin && token && (
+        <AddCheckinDrawer token={token} users={users} onClose={() => setShowAddCheckin(false)} onSaved={refreshAll} />
+      )}
+      {editCheckin && token && (
+        <EditCheckinDrawer token={token} checkin={editCheckin} onClose={() => setEditCheckin(null)} onSaved={refreshAll} />
+      )}
+      {showNewCampaign && token && (
+        <CreateCampaignDrawer token={token} onClose={() => setShowNewCampaign(false)} onSaved={refreshAll} />
+      )}
+      {deleteCampaign && token && (
+        <DeleteCampaignDialog token={token} campaign={deleteCampaign} onClose={() => setDeleteCampaign(null)} onDeleted={refreshAll} />
+      )}
 
       {trustTarget && token && (
         <TrustOverrideModal

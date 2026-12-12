@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\AdminDashboardController;
+use App\Http\Controllers\Api\V1\AdminManageController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\LeaderboardController;
 use App\Http\Controllers\Api\V1\OfflineSyncController;
@@ -27,7 +28,7 @@ Route::prefix('v1')->group(function () {
     Route::post('/auth/passkey/options', [PasskeyController::class, 'loginOptions'])->middleware('throttle:30,1');
     Route::post('/auth/passkey/login', [PasskeyController::class, 'login'])->middleware('throttle:15,1');
 
-    Route::middleware('auth:sanctum')->group(function () {
+    Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // Account & Biometrics (Unique Encrypted Face ID + Mandatory Store Delete)
         Route::post('/auth/biometric/enroll', [AuthController::class, 'enrollBiometric']);
         Route::post('/auth/identify-face', [AuthController::class, 'identifyFace'])->middleware('throttle:30,1');
@@ -60,7 +61,7 @@ Route::prefix('v1')->group(function () {
     });
 
     // Hidden Super Admin Console API (Stealth Gate runs BEFORE auth:sanctum -> silent 404 without secret gate key!)
-    Route::prefix('admin')->middleware(['admin.gate', 'auth:sanctum'])->group(function () {
+    Route::prefix('admin')->middleware(['admin.gate', 'auth:sanctum', 'active'])->group(function () {
         Route::get('/overview', [AdminDashboardController::class, 'overview']);
         Route::get('/mosques', [AdminDashboardController::class, 'listMosques']);
         Route::post('/mosques', [AdminDashboardController::class, 'storeMosque']);
@@ -77,6 +78,25 @@ Route::prefix('v1')->group(function () {
         Route::get('/checkins', [AdminDashboardController::class, 'listCheckins']);
         Route::get('/student-leaderboard', [AdminDashboardController::class, 'studentLeaderboard']);
         Route::get('/audit-chain', [AdminDashboardController::class, 'auditChain']);
+
+        // Full control: edit / delete anything, test mode
+        Route::get('/mosques/{mosque}/impact', [AdminManageController::class, 'mosqueImpact']);
+        Route::delete('/mosques/{mosque}', [AdminManageController::class, 'destroyMosque']);
+        Route::post('/mosques/{mosque}/test-mode', [AdminManageController::class, 'startTestMode']);
+        Route::delete('/mosques/{mosque}/test-mode', [AdminManageController::class, 'stopTestMode']);
+        Route::delete('/mosques/{mosque}/test-checkins', [AdminManageController::class, 'purgeTestCheckins']);
+        Route::get('/users/{user}', [AdminManageController::class, 'showUser']);
+        Route::patch('/users/{user}', [AdminManageController::class, 'updateUser']);
+        Route::delete('/users/{user}', [AdminManageController::class, 'destroyUser']);
+        Route::delete('/users/{user}/biometric', [AdminManageController::class, 'clearBiometric']);
+        Route::post('/users/{user}/revoke-sessions', [AdminManageController::class, 'revokeSessions']);
+        Route::post('/me/password', [AdminManageController::class, 'changeOwnPassword']);
+        Route::post('/campaigns', [AdminManageController::class, 'storeCampaign']);
+        Route::delete('/campaigns/{campaign}', [AdminManageController::class, 'destroyCampaign']);
+        Route::post('/checkins', [AdminManageController::class, 'storeCheckin']);
+        Route::patch('/checkins/{checkin}', [AdminManageController::class, 'updateCheckin']);
+        Route::delete('/checkins/{checkin}', [AdminManageController::class, 'destroyCheckin']);
+        Route::delete('/streak-freezes/{freeze}', [AdminManageController::class, 'destroyStreakFreeze']);
 
         // Points control (rules engine + manual adjustments)
         Route::get('/campaigns/{campaign}/point-rules', [PointsController::class, 'showRules']);

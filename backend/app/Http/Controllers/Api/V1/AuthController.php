@@ -9,6 +9,7 @@ use App\Models\UserBiometric;
 use App\Models\UserDevice;
 use App\Services\CryptoEnvelopeService;
 use App\Services\PostQuantumAuditService;
+use App\Support\LoginThrottle;
 use App\Support\UsernameGenerator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -333,12 +334,24 @@ class AuthController extends Controller
 
         /** @var User $user */
         $user = $lookup['user'];
+        if ($user->status !== 'active' || $user->role === User::ROLE_SUPER_ADMIN) {
+            return response()->json([
+                'message' => 'لم يتم العثور على حساب مطابق لهذا الوجه — يمكنك إنشاء حساب جديد.',
+                'code' => 'FACE_NOT_FOUND',
+            ], 404);
+        }
+        if (LoginThrottle::isLocked($user->id)) {
+            return response()->json(LoginThrottle::lockedPayload($user->id), 429);
+        }
         if (! $user->pin_hash || ! Hash::check($validated['pin'], $user->pin_hash)) {
+            LoginThrottle::fail($user->id);
+
             return response()->json([
                 'message' => 'تم التعرّف على الوجه، لكن رمز الـ PIN غير صحيح.',
                 'code' => 'INVALID_PIN',
             ], 401);
         }
+        LoginThrottle::clear($user->id);
 
         $bleSeedHex = $this->crypto->generateDeviceBleSeed();
         UserDevice::updateOrCreate(
@@ -467,8 +480,19 @@ class AuthController extends Controller
             })
             ->first();
 
+        // One generic answer for "no such account", "inactive" and "wrong secret" so the
+        // endpoint can never be used to discover which usernames exist.
+        $invalid = fn () => response()->json(['message' => 'بيانات الدخول غير صحيحة أو الحساب غير مفعّل.', 'code' => 'INVALID_CREDENTIALS'], 401);
+
         if (! $user || $user->status !== 'active') {
-            return response()->json(['message' => 'بيانات الدخول غير صحيحة أو الحساب غير مفعّل.'], 401);
+            // Spend the same hashing time as a real check to blunt timing-based enumeration.
+            Hash::check((string) ($validated['pin'] ?? $validated['password'] ?? ''), '$2y$12$'.str_repeat('a', 53));
+
+            return $invalid();
+        }
+
+        if (LoginThrottle::isLocked($user->id)) {
+            return response()->json(LoginThrottle::lockedPayload($user->id), 429);
         }
 
         // Stealth protection: Super Admin web login requires the secret Admin Gate Key when configured
@@ -481,11 +505,17 @@ class AuthController extends Controller
         }
 
         $passwordValid = ! empty($validated['password']) && $user->password && Hash::check($validated['password'], $user->password);
-        $pinValid = ! empty($validated['pin']) && $user->pin_hash && Hash::check($validated['pin'], $user->pin_hash);
+        // The super admin console is password-only: a short numeric PIN must never unlock it.
+        $pinValid = $user->role !== User::ROLE_SUPER_ADMIN
+            && ! empty($validated['pin']) && $user->pin_hash && Hash::check($validated['pin'], $user->pin_hash);
 
         if (! $passwordValid && ! $pinValid) {
-            return response()->json(['message' => 'الرمز السري أو كلمة المرور غير صحيحة.'], 401);
+            LoginThrottle::fail($user->id);
+
+            return $invalid();
         }
+
+        LoginThrottle::clear($user->id);
 
         $bleSeedHex = null;
         if (! empty($validated['device_uid']) && ! empty($validated['public_key_ed25519'])) {
@@ -505,7 +535,10 @@ class AuthController extends Controller
             );
         }
 
-        $token = $user->createToken($validated['device_uid'] ?? 'admin-web')->plainTextToken;
+        // Console sessions are short-lived; phones keep long-lived tokens because they work offline.
+        $token = $user->role === User::ROLE_SUPER_ADMIN
+            ? $user->createToken('admin-web', ['*'], now()->addHours(12))->plainTextToken
+            : $user->createToken($validated['device_uid'] ?? 'mobile')->plainTextToken;
 
         return response()->json([
             'token' => $token,
@@ -547,8 +580,17 @@ class AuthController extends Controller
             ? User::findOrFail($validated['target_user_id'])
             : $actor;
 
-        if ($target->id !== $actor->id && ! in_array($actor->role, [User::ROLE_SUPER_ADMIN, User::ROLE_COORDINATOR], true)) {
-            return response()->json(['message' => 'غير مصرح بتسجيل بصمة لمستخدم آخر.'], 403);
+        if ($target->id !== $actor->id) {
+            // Re-enrolling someone else's face is an account-takeover primitive: a coordinator may
+            // only do it for students of their own mosque, never for staff or other mosques.
+            $allowed = $actor->role === User::ROLE_SUPER_ADMIN
+                || ($actor->role === User::ROLE_COORDINATOR
+                    && $target->role === User::ROLE_STUDENT
+                    && $target->mosque_id !== null
+                    && $target->mosque_id === $actor->mosque_id);
+            if (! $allowed) {
+                return response()->json(['message' => 'غير مصرح بتسجيل بصمة لمستخدم آخر.'], 403);
+            }
         }
 
         if ($target->age_group === User::AGE_CHILD && empty($validated['parental_consent']) && $target->parental_consent_at === null) {

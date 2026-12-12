@@ -10,11 +10,22 @@ class FajrDayWindow {
   final int iqamahUtcMs;
   final int windowClosesUtcMs;
 
+  /// Which prayer this window belongs to (`fajr` today; the schema is ready for
+  /// dhuhr/asr/maghrib/isha once a campaign enables them).
+  final String prayer;
+
+  /// True when a supervisor started "test mode" for the mosque: the window is
+  /// open right now so the flow can be tried without waiting for Fajr. Records
+  /// made inside it are flagged and can be purged by the admin.
+  final bool isTest;
+
   const FajrDayWindow({
     required this.fajrDate,
     required this.adhanUtcMs,
     required this.iqamahUtcMs,
     required this.windowClosesUtcMs,
+    this.prayer = 'fajr',
+    this.isTest = false,
   });
 
   factory FajrDayWindow.fromJson(Map<String, dynamic> json) => FajrDayWindow(
@@ -22,6 +33,8 @@ class FajrDayWindow {
         adhanUtcMs: (json['adhan_utc_ms'] as num).toInt(),
         iqamahUtcMs: (json['iqamah_utc_ms'] as num).toInt(),
         windowClosesUtcMs: (json['window_closes_utc_ms'] as num).toInt(),
+        prayer: (json['prayer'] as String?) ?? 'fajr',
+        isTest: json['is_test'] == true || json['is_test'] == 1,
       );
 }
 

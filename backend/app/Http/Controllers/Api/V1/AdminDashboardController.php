@@ -109,6 +109,7 @@ class AdminDashboardController extends Controller
 
                 return array_merge($m->toArray(), [
                     'today_fajr_window' => [
+                        'is_test' => $window['is_test'],
                         'adhan_local' => $window['adhan_local'],
                         'iqamah_local' => $window['iqamah_local'],
                         'window_closes_local' => $window['window_closes_local'],
@@ -129,14 +130,15 @@ class AdminDashboardController extends Controller
             'country' => ['nullable', 'string', 'max:8'],
             'latitude' => ['required', 'numeric', 'between:-90,90'],
             'longitude' => ['required', 'numeric', 'between:-180,180'],
-            'geofence_radius_m' => ['nullable', 'integer', 'between:40,300'],
+            'geofence_radius_m' => ['nullable', 'integer', 'between:30,500'],
             'timezone' => ['nullable', 'string', 'max:64'],
             'calc_method' => ['nullable', 'string', 'max:32'],
             'adhan_offset_min' => ['nullable', 'integer', 'between:-15,15'],
             'iqamah_offset_min' => ['nullable', 'integer', 'between:5,45'],
+            'status' => ['nullable', 'in:active,inactive'],
         ]);
 
-        $mosque = Mosque::create($validated);
+        $mosque = Mosque::create(array_filter($validated, fn ($v) => $v !== null));
 
         $this->audit->record(
             action: 'mosque_created',
@@ -160,7 +162,8 @@ class AdminDashboardController extends Controller
             'city' => ['sometimes', 'string', 'max:80'],
             'latitude' => ['sometimes', 'numeric', 'between:-90,90'],
             'longitude' => ['sometimes', 'numeric', 'between:-180,180'],
-            'geofence_radius_m' => ['sometimes', 'integer', 'between:40,300'],
+            'geofence_radius_m' => ['sometimes', 'integer', 'between:30,500'],
+            'country' => ['sometimes', 'string', 'max:8'],
             'timezone' => ['sometimes', 'string', 'max:64'],
             'calc_method' => ['sometimes', 'string', 'max:32'],
             'adhan_offset_min' => ['sometimes', 'integer', 'between:-15,15'],
@@ -325,7 +328,7 @@ class AdminDashboardController extends Controller
         $users = $query
             ->orderByDesc('is_absolute_trusted')
             ->orderByDesc('trust_score')
-            ->limit(150)
+            ->limit(500)
             ->get()
             ->map(fn (User $u) => array_merge($u->toArray(), [
                 'effective_trust_score' => $u->effectiveTrustScore(),
@@ -520,8 +523,17 @@ class AdminDashboardController extends Controller
         if ($request->filled('mosque_id')) {
             $query->where('checked_in_mosque_id', $request->integer('mosque_id'));
         }
+        if ($request->filled('student_id')) {
+            $query->where('student_id', $request->integer('student_id'));
+        }
+        if ($request->filled('date')) {
+            $query->whereDate('fajr_date', (string) $request->string('date'));
+        }
+        if ($request->boolean('only_test')) {
+            $query->where('is_test', true);
+        }
 
-        return response()->json(['checkins' => $query->limit(100)->get()]);
+        return response()->json(['checkins' => $query->limit(300)->get()]);
     }
 
     public function studentLeaderboard(Request $request): JsonResponse

@@ -19,6 +19,7 @@ class Campaign extends Model
         'max_freezes_per_month',
         'quorum_min_devices',
         'checkin_window_minutes',
+        'enabled_prayers',
         'status',
     ];
 
@@ -27,7 +28,16 @@ class Campaign extends Model
         return [
             'starts_at' => 'date',
             'ends_at' => 'date',
+            'enabled_prayers' => 'array',
         ];
+    }
+
+    /** Prayers tracked by this campaign. Only Fajr is enabled until a campaign opts in to more. */
+    public function prayers(): array
+    {
+        $list = array_values(array_intersect(\App\Services\PrayerTimeService::PRAYERS, (array) ($this->enabled_prayers ?? [])));
+
+        return $list ?: [\App\Services\PrayerTimeService::FAJR];
     }
 
     public function checkins(): HasMany

@@ -47,6 +47,12 @@ class User extends Authenticatable
         'status',
     ];
 
+    /** Mirror the database defaults so freshly created models behave like stored ones. */
+    protected $attributes = [
+        'status' => 'active',
+        'role' => self::ROLE_STUDENT,
+    ];
+
     protected $hidden = [
         'password',
         'pin_hash',

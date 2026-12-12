@@ -29,7 +29,11 @@ export interface MosqueItem {
   status: string;
   students_count?: number;
   absolute_anchors_count?: number;
+  test_mode_active?: boolean;
+  test_mode_started_at?: string | null;
+  test_mode_until?: string | null;
   today_fajr_window?: {
+    is_test?: boolean;
     adhan_local: string;
     iqamah_local: string;
     window_closes_local: string;
@@ -56,6 +60,77 @@ export interface UserItem {
   slashed_until: string | null;
   fraud_strikes: number;
   status: string;
+  email?: string | null;
+  guardian_phone?: string | null;
+}
+
+export interface UserDetail {
+  user: UserItem & {
+    has_password: boolean;
+    has_pin: boolean;
+    is_locked: boolean;
+    created_at?: string;
+    biometric?: {
+      biometric_uid: string;
+      model_version: string;
+      enrolled_at: string;
+      guardian_name: string | null;
+      guardian_verified_at: string | null;
+    } | null;
+  };
+  devices: { id: number; device_uid: string; platform: string; is_active: boolean; last_synced_at: string | null }[];
+  passkeys: { id: number; label: string; last_used_at: string | null; created_at: string }[];
+  sessions: number;
+  points: { total_points?: number; current_streak?: number; approved_days?: number } | null;
+  checkins: {
+    id: number;
+    fajr_date: string;
+    prayer: string;
+    status: string;
+    primary_method: string;
+    is_early: boolean;
+    is_test: boolean;
+    points_awarded: number;
+    checked_in_mosque?: { id: number; name: string } | null;
+  }[];
+}
+
+export interface MosqueImpact {
+  mosque: { id: number; name: string; city: string };
+  students: number;
+  coordinators: number;
+  checkins: number;
+  test_checkins: number;
+  other_mosques: { id: number; name: string; city: string }[];
+}
+
+export interface MosquePayload {
+  name: string;
+  city: string;
+  country?: string;
+  latitude: number;
+  longitude: number;
+  geofence_radius_m: number;
+  timezone?: string;
+  calc_method: string;
+  adhan_offset_min?: number;
+  iqamah_offset_min: number;
+  status?: "active" | "inactive";
+}
+
+export interface UserPatch {
+  name?: string;
+  username?: string | null;
+  email?: string | null;
+  short_code?: string | null;
+  role?: "student" | "coordinator";
+  mosque_id?: number | null;
+  age_group?: "child" | "middle" | "high" | "adult";
+  has_phone?: boolean;
+  guardian_phone?: string | null;
+  status?: "active" | "suspended";
+  pin?: string;
+  password?: string;
 }
 
 export interface TransparencyEvent {
@@ -111,6 +186,8 @@ export interface CheckinExplorerItem {
   status: string;
   rejection_reason: string | null;
   is_early: boolean;
+  is_test?: boolean;
+  prayer?: string;
   points_awarded: number;
   student?: { id: number; name: string; age_group: string; short_code: string | null } | null;
   checked_in_mosque?: { id: number; name: string } | null;
@@ -273,6 +350,17 @@ export interface PointAdjustmentItem {
   actor?: { id: number; name: string } | null;
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public fieldErrors: Record<string, string[]> = {}
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function request<T>(
   path: string,
   token: string | null,
@@ -299,7 +387,19 @@ async function request<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.message || `خطأ في الاتصال بالخادم (${res.status})`);
+    if (res.status === 401 && token && typeof window !== "undefined") {
+      // Expired or revoked console session: let the shell sign out cleanly.
+      window.dispatchEvent(new CustomEvent("fajr:session-expired"));
+    }
+    const firstFieldError =
+      data?.errors && typeof data.errors === "object"
+        ? (Object.values(data.errors as Record<string, string[]>)[0]?.[0] as string | undefined)
+        : undefined;
+    throw new ApiError(
+      firstFieldError || data.message || `خطأ في الاتصال بالخادم (${res.status})`,
+      res.status,
+      (data?.errors as Record<string, string[]>) || {}
+    );
   }
 
   return data as T;
@@ -511,6 +611,94 @@ export const fajrApi = {
     a.click();
     URL.revokeObjectURL(url);
   },
+
+  // ------------------------------------------------------------ full control
+  updateMosqueFull: (token: string, mosqueId: number, payload: Partial<MosquePayload>) =>
+    request<{ mosque: MosqueItem }>(`/admin/mosques/${mosqueId}`, token, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  createMosqueFull: (token: string, payload: MosquePayload) =>
+    request<{ mosque: MosqueItem }>("/admin/mosques", token, { method: "POST", body: JSON.stringify(payload) }),
+
+  getMosqueImpact: (token: string, mosqueId: number) =>
+    request<MosqueImpact>(`/admin/mosques/${mosqueId}/impact`, token),
+
+  deleteMosque: (
+    token: string,
+    mosqueId: number,
+    payload: { members: "move" | "unassign" | "delete"; target_mosque_id?: number; confirm_name: string }
+  ) =>
+    request<{ deleted: boolean; members: number }>(`/admin/mosques/${mosqueId}`, token, {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+
+  startTestMode: (token: string, mosqueId: number, minutes: number) =>
+    request<{ mosque: MosqueItem }>(`/admin/mosques/${mosqueId}/test-mode`, token, {
+      method: "POST",
+      body: JSON.stringify({ minutes }),
+    }),
+
+  stopTestMode: (token: string, mosqueId: number, purge: boolean) =>
+    request<{ mosque: MosqueItem; purged_checkins: number }>(`/admin/mosques/${mosqueId}/test-mode`, token, {
+      method: "DELETE",
+      body: JSON.stringify({ purge }),
+    }),
+
+  purgeTestCheckins: (token: string, mosqueId: number) =>
+    request<{ purged_checkins: number }>(`/admin/mosques/${mosqueId}/test-checkins`, token, { method: "DELETE" }),
+
+  getUser: (token: string, userId: number) => request<UserDetail>(`/admin/users/${userId}`, token),
+
+  updateUser: (token: string, userId: number, patch: UserPatch) =>
+    request<{ user: UserItem }>(`/admin/users/${userId}`, token, { method: "PATCH", body: JSON.stringify(patch) }),
+
+  deleteUser: (token: string, userId: number) =>
+    request<{ deleted: boolean }>(`/admin/users/${userId}`, token, { method: "DELETE" }),
+
+  clearBiometric: (token: string, userId: number) =>
+    request<{ cleared: boolean }>(`/admin/users/${userId}/biometric`, token, { method: "DELETE" }),
+
+  revokeSessions: (token: string, userId: number) =>
+    request<{ tokens: number; devices: number; passkeys: number }>(`/admin/users/${userId}/revoke-sessions`, token, {
+      method: "POST",
+    }),
+
+  changeOwnPassword: (token: string, current_password: string, new_password: string) =>
+    request<{ changed: boolean }>("/admin/me/password", token, {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  createCampaign: (
+    token: string,
+    payload: { name: string; starts_at: string; ends_at: string; status?: CampaignItem["status"]; checkin_window_minutes?: number }
+  ) => request<{ campaign: CampaignItem }>("/admin/campaigns", token, { method: "POST", body: JSON.stringify(payload) }),
+
+  deleteCampaign: (token: string, campaignId: number, confirm_name: string) =>
+    request<{ deleted: boolean }>(`/admin/campaigns/${campaignId}`, token, {
+      method: "DELETE",
+      body: JSON.stringify({ confirm_name }),
+    }),
+
+  createCheckin: (
+    token: string,
+    payload: { student_id: number; fajr_date: string; is_early?: boolean; mosque_id?: number; reason: string }
+  ) => request<{ checkin: CheckinExplorerItem }>("/admin/checkins", token, { method: "POST", body: JSON.stringify(payload) }),
+
+  updateCheckin: (token: string, checkinId: number, payload: { status?: string; is_early?: boolean; reason: string }) =>
+    request<{ checkin: CheckinExplorerItem }>(`/admin/checkins/${checkinId}`, token, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCheckin: (token: string, checkinId: number) =>
+    request<{ deleted: boolean }>(`/admin/checkins/${checkinId}`, token, { method: "DELETE" }),
+
+  deleteStreakFreeze: (token: string, freezeId: number) =>
+    request<{ deleted: boolean }>(`/admin/streak-freezes/${freezeId}`, token, { method: "DELETE" }),
 
   getAuditChain: (token: string) =>
     request<{

@@ -21,11 +21,20 @@ class Mosque extends Model
         'bssid_hashes_json',
         'ble_beacon_secret_encrypted',
         'status',
+        'test_mode_started_at',
+        'test_mode_until',
     ];
 
     protected $hidden = [
         'ble_beacon_secret_encrypted',
     ];
+
+    protected $appends = ['test_mode_active'];
+
+    public function getTestModeActiveAttribute(): bool
+    {
+        return $this->isTestModeActive();
+    }
 
     protected function casts(): array
     {
@@ -33,7 +42,20 @@ class Mosque extends Model
             'latitude' => 'float',
             'longitude' => 'float',
             'bssid_hashes_json' => 'array',
+            'test_mode_started_at' => 'datetime',
+            'test_mode_until' => 'datetime',
         ];
+    }
+
+    /** True while an admin-opened practice window is running for this mosque. */
+    public function isTestModeActive(?\DateTimeInterface $at = null): bool
+    {
+        if (! $this->test_mode_started_at || ! $this->test_mode_until) {
+            return false;
+        }
+        $at = $at ? \Carbon\CarbonImmutable::instance($at) : \Carbon\CarbonImmutable::now();
+
+        return $at->betweenIncluded($this->test_mode_started_at, $this->test_mode_until);
     }
 
     public function users(): HasMany

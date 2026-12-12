@@ -32,7 +32,14 @@ class SupervisorController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
-        $mosqueId = $request->integer('mosque_id') ?: $user->mosque_id;
+        // Supervisors only see their own mosque; only the super admin may look at another one.
+        // Students never receive the feed (it names supervisors and their trust scores).
+        if (! in_array($user->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true)) {
+            return response()->json(['events' => [], 'awaiting_quorum' => []]);
+        }
+        $mosqueId = $user->role === User::ROLE_SUPER_ADMIN
+            ? ($request->integer('mosque_id') ?: $user->mosque_id)
+            : $user->mosque_id;
 
         if (! $mosqueId) {
             return response()->json(['events' => [], 'awaiting_quorum' => []]);
@@ -76,6 +83,16 @@ class SupervisorController extends Controller
         ]);
 
         $checkin = Checkin::with(['campaign', 'checkedInMosque', 'student'])->findOrFail($validated['checkin_id']);
+
+        if ($actor->role !== User::ROLE_SUPER_ADMIN && $actor->mosque_id !== $checkin->checked_in_mosque_id) {
+            return response()->json(['message' => 'يمكنك تأييد حضور طلاب مسجدك فقط.'], 403);
+        }
+        if (! in_array($checkin->status, [Checkin::STATUS_AWAITING_QUORUM, Checkin::STATUS_PENDING_REVIEW], true)) {
+            return response()->json(['message' => 'هذا التسجيل لا ينتظر تأييداً.', 'code' => 'NOT_AWAITING_QUORUM'], 422);
+        }
+        if ($checkin->student_id === $actor->id) {
+            return response()->json(['message' => 'لا يمكنك تأييد حضورك بنفسك.'], 422);
+        }
         $fajrDate = CarbonImmutable::parse($checkin->fajr_date)->toDateString();
 
         // Enforce Hard Rule: Supervisor MUST have verified attendance in that mosque today!
@@ -139,6 +156,9 @@ class SupervisorController extends Controller
         ]);
 
         $event = SupervisorTransparencyEvent::with('checkin')->findOrFail($validated['transparency_event_id']);
+        if ($actor->role !== User::ROLE_SUPER_ADMIN && $actor->mosque_id !== $event->mosque_id) {
+            return response()->json(['message' => 'يمكنك الاعتراض على تسجيلات مسجدك فقط.'], 403);
+        }
         if ($event->actor_user_id === $actor->id) {
             return response()->json(['message' => 'لا يمكنك الاعتراض على تسجيلك الخاص.'], 422);
         }
