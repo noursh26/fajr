@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
@@ -79,6 +80,9 @@ class DawnDial extends StatefulWidget {
   final FaceRingStatus? face;
   final Widget child;
 
+  /// Frosts the photo behind the middle of the dial so the text on it stays legible.
+  final bool glass;
+
   const DawnDial({
     super.key,
     required this.size,
@@ -87,6 +91,7 @@ class DawnDial extends StatefulWidget {
     required this.child,
     this.value = 0,
     this.face,
+    this.glass = false,
   });
 
   /// Stroke width, shared with the camera inset so the camera sits just inside the ring.
@@ -135,40 +140,39 @@ class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin
     final ring = widget.ring;
     final slow = Motion.of(context, const Duration(milliseconds: 650));
     final reduced = Motion.reduced(context);
-    return SizedBox.square(
-      dimension: widget.size,
-      child: TweenAnimationBuilder<Color?>(
-        tween: ColorTween(end: widget.color),
-        duration: Motion.of(context, Motion.slow),
-        builder: (context, color, child) => TweenAnimationBuilder<double>(
-          // 0 = continuous arc, 1 = ticks.
-          tween: Tween(end: ring == DialRing.face ? 1 : 0),
-          duration: slow,
-          curve: Motion.enter,
-          builder: (context, ticks, child) => TweenAnimationBuilder<double>(
-            // The ring folds into the star (and unfolds back) slowly enough to be seen.
-            tween: Tween(end: ring == DialRing.spinning ? 1 : 0),
-            duration: Motion.of(context, const Duration(milliseconds: 750)),
-            builder: (context, spinning, child) => TweenAnimationBuilder<double>(
-              // Draws itself in on first show, then follows the clock smoothly.
-              tween: Tween(begin: 0, end: switch (ring) { DialRing.full => 1.0, DialRing.face => 1.0, _ => widget.value.clamp(0.0, 1.0) }),
-              duration: Motion.of(context, const Duration(milliseconds: 900)),
-              curve: Motion.move,
-              builder: (context, value, child) => AnimatedBuilder(
-                animation: _spin,
-                builder: (context, child) => CustomPaint(
-                  painter: _DialPainter(
-                    value: value,
-                    color: color ?? widget.color,
-                    track: p.label.withValues(alpha: 0.08),
-                    ticks: ticks,
-                    spinning: spinning,
-                    spinPhase: reduced ? 0.15 : _spin.value,
-                    face: widget.face,
-                    tickIdle: p.label.withValues(alpha: 0.16),
-                    problem: p.warning,
-                  ),
-                  child: child,
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final dial = TweenAnimationBuilder<Color?>(
+      tween: ColorTween(end: widget.color),
+      duration: Motion.of(context, Motion.slow),
+      builder: (context, color, child) => TweenAnimationBuilder<double>(
+        // 0 = continuous arc, 1 = ticks.
+        tween: Tween(end: ring == DialRing.face ? 1 : 0),
+        duration: slow,
+        curve: Motion.enter,
+        builder: (context, ticks, child) => TweenAnimationBuilder<double>(
+          // The ring folds into the star (and unfolds back) slowly enough to be seen.
+          tween: Tween(end: ring == DialRing.spinning ? 1 : 0),
+          duration: Motion.of(context, const Duration(milliseconds: 750)),
+          builder: (context, spinning, child) => TweenAnimationBuilder<double>(
+            // Draws itself in on first show, then follows the clock smoothly.
+            tween: Tween(
+                begin: 0,
+                end: switch (ring) { DialRing.full => 1.0, DialRing.face => 1.0, _ => widget.value.clamp(0.0, 1.0) }),
+            duration: Motion.of(context, const Duration(milliseconds: 900)),
+            curve: Motion.move,
+            builder: (context, value, child) => AnimatedBuilder(
+              animation: _spin,
+              builder: (context, child) => CustomPaint(
+                painter: _DialPainter(
+                  value: value,
+                  color: color ?? widget.color,
+                  track: p.label.withValues(alpha: 0.08),
+                  ticks: ticks,
+                  spinning: spinning,
+                  spinPhase: reduced ? 0.15 : _spin.value,
+                  face: widget.face,
+                  tickIdle: p.label.withValues(alpha: 0.16),
+                  problem: p.warning,
                 ),
                 child: child,
               ),
@@ -178,11 +182,30 @@ class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin
           ),
           child: child,
         ),
-        child: Padding(
-          padding: EdgeInsets.all(DawnDial.insetOf(widget.size)),
-          child: widget.child,
-        ),
+        child: child,
       ),
+      child: Padding(
+        padding: EdgeInsets.all(DawnDial.insetOf(widget.size)),
+        child: widget.child,
+      ),
+    );
+    return SizedBox.square(
+      dimension: widget.size,
+      child: !widget.glass
+          ? dial
+          : Stack(fit: StackFit.expand, children: [
+              // A frosted disc just inside the ring, like the material under iOS controls.
+              Padding(
+                padding: EdgeInsets.all(DawnDial.strokeOf(widget.size) * 1.1),
+                child: ClipOval(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                    child: ColoredBox(color: p.background.withValues(alpha: dark ? 0.5 : 0.62)),
+                  ),
+                ),
+              ),
+              dial,
+            ]),
     );
   }
 }
@@ -242,20 +265,28 @@ class _DialPainter extends CustomPainter {
     if (arcAlpha > 0) {
       final fold = spinning.clamp(0.0, 1.0);
       if (fold < 0.002) {
-        canvas.drawCircle(center, radius, Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = stroke
-          ..color = track.withValues(alpha: track.a * arcAlpha));
+        canvas.drawCircle(
+            center,
+            radius,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = stroke
+              ..color = track.withValues(alpha: track.a * arcAlpha));
       } else {
         _drawKhatam(canvas, center, radius, stroke, fold, arcAlpha);
       }
       final shown = value * (1 - fold);
       if (shown > 0.001) {
-        canvas.drawArc(rect, -math.pi / 2, math.pi * 2 * shown, false, Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = stroke
-          ..strokeCap = StrokeCap.round
-          ..color = color.withValues(alpha: arcAlpha * (1 - fold)));
+        canvas.drawArc(
+            rect,
+            -math.pi / 2,
+            math.pi * 2 * shown,
+            false,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = stroke
+              ..strokeCap = StrokeCap.round
+              ..color = color.withValues(alpha: arcAlpha * (1 - fold)));
       }
     }
 
@@ -358,7 +389,8 @@ class _DialPainter extends CustomPainter {
     // The band creeps round by one diamond per turn; the strands stay half a period apart so
     // every diamond stays closed.
     final shift = spinPhase;
-    canvas.saveLayer(Rect.fromCircle(center: c, radius: radius + stroke), Paint()..color = Color.fromRGBO(0, 0, 0, alpha));
+    canvas.saveLayer(
+        Rect.fromCircle(center: c, radius: radius + stroke), Paint()..color = Color.fromRGBO(0, 0, 0, alpha));
     canvas.drawPath(_zigzag(c, radius, depth, shift, false), paint);
     canvas.drawPath(_zigzag(c, radius, depth, shift, true), paint);
     canvas.restore();

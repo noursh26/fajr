@@ -6,6 +6,7 @@ import '../../core/api/models.dart';
 import '../../core/passkey/passkey_service.dart';
 import '../../design/components.dart';
 import '../../design/motion.dart';
+import '../../design/scene.dart';
 import '../../design/tokens.dart';
 import '../../design/visuals.dart';
 import '../face/face_scan_screen.dart';
@@ -186,10 +187,63 @@ class _AccountScreenState extends State<AccountScreen> {
         FadeSlideIn(
           index: 4,
           child: GroupedSection(children: [
+            GroupedRow(
+              icon: Icons.photo_library_rounded,
+              title: 'صور المساجد',
+              subtitle: 'الجامع الأموي ومساجد من سوريا، ومن صوّرها',
+              onTap: () => showFajrSheet<void>(context, builder: (_) => const _PhotoCredits()),
+            ),
+          ]),
+        ),
+        const SizedBox(height: Gap.lg),
+        FadeSlideIn(
+          index: 5,
+          child: GroupedSection(children: [
             GroupedRow(icon: Icons.logout_rounded, title: 'تسجيل الخروج', onTap: _logout, showChevron: false),
             GroupedRow(icon: Icons.delete_forever_rounded, title: 'حذف الحساب', destructive: true, onTap: _delete, showChevron: false),
           ]),
         ),
+      ],
+    );
+  }
+}
+
+/// Who took the mosque photos used in the app, as their licences require.
+class _PhotoCredits extends StatelessWidget {
+  const _PhotoCredits();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = FajrPalette.of(context);
+    final t = Theme.of(context).textTheme;
+    return ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(Gap.screen, Gap.md, Gap.screen, Gap.xl),
+      children: [
+        Text('صور المساجد', style: t.titleLarge),
+        const SizedBox(height: Gap.xs),
+        Text('صور من ويكيميديا كومنز، مستخدمة وفق رخص المشاع الإبداعي المذكورة.', style: t.bodyMedium?.copyWith(color: p.secondaryLabel)),
+        const SizedBox(height: Gap.md),
+        for (final c in BrandArt.credits)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: Gap.xs),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(Icons.mosque_rounded, size: 20, color: p.accentText),
+              ),
+              const SizedBox(width: Gap.sm),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(c.place, style: t.titleSmall),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Text('${c.author} · ${c.license}', style: t.bodySmall?.copyWith(color: p.secondaryLabel)),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
       ],
     );
   }

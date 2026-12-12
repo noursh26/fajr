@@ -637,6 +637,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         value: value,
         color: color,
         face: face,
+        glass: true,
         child: AnimatedSwitcher(
           duration: Motion.of(context, const Duration(milliseconds: 420)),
           switchInCurve: Motion.enter,
@@ -1185,7 +1186,7 @@ class _Backdrop extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   colors: dark
                       ? const [Color(0x66000000), Color(0x40000000), Color(0x26000000)]
-                      : const [Color(0x99FFFFFF), Color(0x80FFFFFF), Color(0x66FFFFFF)],
+                      : const [Color(0x66FFFFFF), Color(0x40FFFFFF), Color(0x59FFFFFF)],
                 ),
               ),
             ),

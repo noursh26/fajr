@@ -53,6 +53,7 @@ flutter:
     - assets/brand/mobile-fajr-sanctuary.webp
     - assets/brand/first-light-vertical.webp
     - assets/brand/dawn-courtyard-hero.webp
+    - assets/brand/welcome-tekkiye.webp
   fonts:
     - family: NotoKufiArabic
       fonts:

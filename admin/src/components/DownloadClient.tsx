@@ -597,6 +597,12 @@ export default function DownloadClient() {
             >
               سياسة الخصوصية وحماية القُصَّر
             </Link>
+            <a
+              href="/brand/CREDITS.md"
+              className="inline-flex min-h-11 items-center rounded-[12px] px-2 underline underline-offset-4 hover:opacity-80"
+            >
+              صور المساجد: ويكيميديا كومنز (CC BY / BY-SA)
+            </a>
           </div>
           <span className="flex items-center gap-1.5 py-2">
             <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--accent-light)]" />

@@ -4,11 +4,38 @@ import 'package:flutter/material.dart';
 
 import 'tokens.dart';
 
-/// Brand photography shipped in `assets/brand/` (shared with the landing page).
+/// Brand photography shipped in `assets/brand/` (shared with the landing page): mosques of
+/// Syria from Wikimedia Commons, under the licences listed in [BrandArt.credits].
 abstract final class BrandArt {
+  /// The Umayyad Mosque's minaret against the night sky (before the window opens).
   static const sanctuary = 'assets/brand/mobile-fajr-sanctuary.webp';
+
+  /// The same courtyard's lit arcade (the window is open).
   static const firstLight = 'assets/brand/first-light-vertical.webp';
+
+  /// The Umayyad Mosque's facade and dome in daylight (attendance approved).
   static const courtyard = 'assets/brand/dawn-courtyard-hero.webp';
+
+  /// Takiyya as-Sulaymaniyya, Damascus (welcome screen).
+  static const welcome = 'assets/brand/welcome-tekkiye.webp';
+
+  /// Photographers and licences, shown in the account screen. Keep in step with
+  /// `assets/brand/CREDITS.md`.
+  static const credits = <PhotoCredit>[
+    PhotoCredit('صحن الجامع الأموي عند الفجر، دمشق', 'Arian Zwegers', 'CC BY 2.0'),
+    PhotoCredit('واجهة الجامع الأموي، دمشق', 'Vyacheslav Argenberg', 'CC BY 4.0'),
+    PhotoCredit('صحن الجامع الأموي، دمشق', 'Dosseman', 'CC BY-SA 4.0'),
+    PhotoCredit('التكية السليمانية، دمشق', 'Bernard Gagnon', 'CC BY-SA 3.0'),
+    PhotoCredit('جامع خالد بن الوليد ليلاً، حمص', 'Abdulhadi Najjar', 'CC BY-SA 3.0'),
+  ];
+}
+
+/// One photograph's place, author and licence.
+class PhotoCredit {
+  final String place;
+  final String author;
+  final String license;
+  const PhotoCredit(this.place, this.author, this.license);
 }
 
 /// Where the user is in today's prayer journey. Each phase has its own light:
