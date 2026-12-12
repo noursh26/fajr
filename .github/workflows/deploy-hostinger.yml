@@ -275,8 +275,11 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos
           flutter test
+          # --obfuscate + --split-debug-info: smaller Dart code; the symbols needed to
+          # read crash stack traces are kept as a CI artifact (flutter symbolize).
           flutter build apk --release \
             --target-platform android-arm64,android-arm \
+            --obfuscate --split-debug-info=build/debug-symbols \
             --build-name="${VERSION_NAME}" \
             --build-number="${BUILD_NUM}" \
             --dart-define="FAJR_API_URL=${API_URL}"
@@ -335,6 +338,13 @@ jobs:
           name: fajr-release-apk
           path: apk-dist/
           retention-days: 14
+
+      - name: Upload Dart debug symbols (to decode obfuscated crash traces)
+        uses: actions/upload-artifact@v7
+        with:
+          name: fajr-debug-symbols-${{ github.run_number }}
+          path: mobile/build/debug-symbols/
+          retention-days: 90
 
       - name: Shred ephemeral signing keystore
         if: always()
