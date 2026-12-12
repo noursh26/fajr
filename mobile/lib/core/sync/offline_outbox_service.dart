@@ -279,6 +279,29 @@ class OfflineOutboxService {
     });
   }
 
+  /// Replaces the roster with one a friend's phone relayed. A relayed roster carries no
+  /// member codes, so codes this phone already holds (supervisors only) are kept.
+  Future<void> mergeRelayedRoster(List<OfflineRosterStudent> students) async {
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      final codes = <int, String?>{
+        for (final r in await txn.query('mosque_roster', columns: ['id', 'short_code']))
+          (r['id'] as num).toInt(): r['short_code'] as String?,
+      };
+      await txn.delete('mosque_roster');
+      for (final s in students) {
+        await txn.insert('mosque_roster', {
+          'id': s.id,
+          'name': s.name,
+          'short_code': s.shortCode ?? codes[s.id],
+          'age_group': s.ageGroup,
+          'has_phone': s.hasPhone ? 1 : 0,
+          'has_biometric': s.hasBiometric ? 1 : 0,
+        });
+      }
+    });
+  }
+
   Future<List<OfflineRosterStudent>> searchOfflineRoster(String query) async {
     final db = await _getDb();
     final trimmed = query.trim();

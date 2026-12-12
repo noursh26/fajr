@@ -9,6 +9,7 @@ import '../ai/face_guard.dart';
 import '../ai/face_guard_store.dart';
 import '../../app/checkin_engine.dart';
 import '../crypto/ble_token_service.dart';
+import '../mesh/mesh_pack_vault.dart';
 import '../sync/offline_outbox_service.dart';
 import '../time/offline_clock_service.dart';
 import 'fajr_backend.dart';
@@ -26,6 +27,7 @@ class HttpFajrBackend implements FajrBackend {
   final BleTokenService _crypto;
   final OfflineClockService _clock;
   final OfflineOutboxService _outbox;
+  final MeshPackVault? _meshVault;
   UserSession? _session;
 
   HttpFajrBackend({
@@ -33,8 +35,10 @@ class HttpFajrBackend implements FajrBackend {
     required BleTokenService crypto,
     required OfflineClockService clock,
     required OfflineOutboxService outbox,
+    MeshPackVault? meshVault,
     Dio? dio,
   })  : _crypto = crypto,
+        _meshVault = meshVault,
         _clock = clock,
         _outbox = outbox,
         _dio = dio ??
@@ -226,6 +230,10 @@ class HttpFajrBackend implements FajrBackend {
           await _storage.write(key: _scheduleKey, value: jsonEncode(data['fajr_schedule_30d']));
         }
 
+        if (data['mesh'] is Map) {
+          await _meshVault?.saveFromServer((data['mesh'] as Map).cast<String, dynamic>());
+        }
+
         if (data.containsKey('today_checkin')) {
           final t = data['today_checkin'];
           await DeviceCheckinEngine.reconcileTodayWithServer(
@@ -251,6 +259,20 @@ class HttpFajrBackend implements FajrBackend {
         return updated;
       });
 
+  /// Applies a mosque pack a friend's phone relayed over Bluetooth, after the vault has
+  /// verified the server's signature and decrypted it: the schedule (a test window, a
+  /// changed iqamah) and the roster. The clock is never taken from a relayed pack.
+  Future<void> applyRelayedPack(Map<String, dynamic> content) async {
+    if (content['fajr_schedule_30d'] is List) {
+      await _storage.write(key: _scheduleKey, value: jsonEncode(content['fajr_schedule_30d']));
+    }
+    if (content['mosque_roster'] is List) {
+      await _outbox.mergeRelayedRoster((content['mosque_roster'] as List)
+          .map((e) => OfflineRosterStudent.fromJson((e as Map).cast<String, dynamic>()))
+          .toList());
+    }
+  }
+
   @override
   Future<List<FajrDayWindow>> cachedSchedule() async {
     try {
@@ -273,6 +295,7 @@ class HttpFajrBackend implements FajrBackend {
     _dio.options.headers.remove('Authorization');
     _outbox.clearAuthToken();
     await FaceGuardStore.clear();
+    await _meshVault?.clear();
   }
 
   @override
@@ -280,6 +303,7 @@ class HttpFajrBackend implements FajrBackend {
         await _dio.delete('/account');
         await _storage.deleteAll();
         await FaceGuardStore.clear();
+        await _meshVault?.clear();
         _session = null;
         _dio.options.headers.remove('Authorization');
         _outbox.clearAuthToken();

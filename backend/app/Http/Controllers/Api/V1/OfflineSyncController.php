@@ -13,6 +13,7 @@ use App\Models\StreakState;
 use App\Models\User;
 use App\Services\CryptoEnvelopeService;
 use App\Services\FaceGuardService;
+use App\Services\MeshPackService;
 use App\Services\PostQuantumAuditService;
 use App\Services\PrayerTimeService;
 use App\Services\ZeroTrustConsensusService;
@@ -31,6 +32,7 @@ class OfflineSyncController extends Controller
         private readonly ZeroTrustConsensusService $consensus,
         private readonly PostQuantumAuditService $audit,
         private readonly FaceGuardService $faceGuard,
+        private readonly MeshPackService $meshPack,
     ) {}
 
     /**
@@ -102,6 +104,18 @@ class OfflineSyncController extends Controller
                 'has_biometric' => (bool) $u->biometric_exists,
             ]);
 
+        // The part of this pack any member may relay to a phone that has been offline:
+        // sealed and signed by the server, with no member codes in it.
+        $meshContent = [
+            'mosque' => ['id' => $mosque->id, 'name' => $mosque->name],
+            'test_mode' => [
+                'active' => $mosque->isTestModeActive(),
+                'until_utc_ms' => $mosque->isTestModeActive() ? $mosque->test_mode_until->getTimestampMs() : null,
+            ],
+            'fajr_schedule_30d' => $schedule,
+            'mosque_roster' => $roster->map(fn (array $r) => array_merge($r, ['short_code' => null]))->values()->all(),
+        ];
+
         $device = $user->activeDevice;
         $bleSeedHex = $device ? $this->crypto->decryptSeed($device->ble_ephemeral_seed_encrypted) : null;
         $streak = StreakState::where('student_id', $user->id)->where('campaign_id', $campaign->id)->first();
@@ -149,6 +163,11 @@ class OfflineSyncController extends Controller
             // The app reconciles with it, so a record removed by an admin (e.g. purged test
             // check-ins) no longer shows as "checked in" on the phone.
             'today_checkin' => $this->todayCheckin($user, $mosque, $campaign),
+            'mesh' => [
+                'key' => base64_encode($this->meshPack->keyFor($mosque)),
+                'server_public_key' => base64_encode($this->meshPack->publicKey()),
+                'sealed' => $this->meshPack->seal($mosque, $meshContent),
+            ],
         ]);
     }
 

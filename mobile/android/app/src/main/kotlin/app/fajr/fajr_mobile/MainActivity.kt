@@ -2,6 +2,12 @@ package app.fajr.fajr_mobile
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
@@ -29,11 +35,21 @@ import java.util.UUID
  * 3. `app.fajr/ble_mesh`: requests all BLE runtime permissions atomically (SCAN + CONNECT + ADVERTISE on API 31+),
  *    checks Bluetooth / Location state without Play Services side effects, and runs crash-proof non-connectable
  *    BLE Service-UUID advertising without mutating the device Bluetooth name or leaking a GATT server.
+ * 4. The mosque-pack relay: while this phone holds a sealed mosque pack it advertises a beacon in the scan
+ *    response and serves the pack, in chunks, from a small read-only GATT service. The pack is encrypted
+ *    and signed by the server: this phone only hands over bytes it cannot change.
  */
 class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val REQ_BLE_PERMISSIONS = 41021
+        private val PACK_SERVICE: UUID = UUID.fromString("fa1b5e57-0000-4000-8000-000000000001")
+        private val PACK_CHUNK: UUID = UUID.fromString("fa1b5e57-0000-4000-8000-000000000002")
+        private const val PACK_CHUNK_BYTES = 500
     }
+
+    private var packServer: BluetoothGattServer? = null
+    private var packBytes: ByteArray = ByteArray(0)
+    private val packChunkByDevice = HashMap<String, Int>()
 
     private var pendingBlePermResult: MethodChannel.Result? = null
     private var activeAdvertiseCallback: AdvertiseCallback? = null
@@ -98,10 +114,19 @@ class MainActivity : FlutterFragmentActivity() {
                 "isLocationEnabled" -> result.success(isLocationEnabled())
                 "startAdvertising" -> {
                     val uuid = call.argument<String>("uuid")
-                    result.success(startBleAdvertising(uuid))
+                    val beacon = call.argument<String>("beacon")
+                    result.success(startBleAdvertising(uuid, beacon))
                 }
                 "stopAdvertising" -> {
                     stopBleAdvertising()
+                    result.success(true)
+                }
+                "startPackServer" -> {
+                    val payload = call.argument<ByteArray>("payload")
+                    result.success(startPackServer(payload))
+                }
+                "stopPackServer" -> {
+                    stopPackServer()
                     result.success(true)
                 }
                 else -> result.notImplemented()
@@ -129,6 +154,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         stopBleAdvertising()
+        stopPackServer()
         pendingBlePermResult = null
         super.onDestroy()
     }
@@ -214,7 +240,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startBleAdvertising(uuidString: String?): Boolean {
+    private fun startBleAdvertising(uuidString: String?, beaconString: String?): Boolean {
         if (uuidString.isNullOrBlank()) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             !hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
@@ -233,7 +259,8 @@ class MainActivity : FlutterFragmentActivity() {
             val settings = AdvertiseSettings.Builder()
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-                .setConnectable(false)
+                // Connectable only while serving the mosque pack, so a peer can read it.
+                .setConnectable(!beaconString.isNullOrBlank() && packServer != null)
                 .setTimeout(0)
                 .build()
 
@@ -251,7 +278,17 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
             activeAdvertiseCallback = callback
-            advertiser.startAdvertising(settings, data, callback)
+            if (beaconString.isNullOrBlank()) {
+                advertiser.startAdvertising(settings, data, callback)
+            } else {
+                // Two 128-bit UUIDs do not fit one 31-byte packet: the beacon rides in the scan response.
+                val scanResponse = AdvertiseData.Builder()
+                    .setIncludeDeviceName(false)
+                    .setIncludeTxPowerLevel(false)
+                    .addServiceUuid(ParcelUuid(UUID.fromString(beaconString)))
+                    .build()
+                advertiser.startAdvertising(settings, data, scanResponse, callback)
+            }
             true
         } catch (_: Throwable) {
             activeAdvertiseCallback = null
@@ -276,6 +313,114 @@ class MainActivity : FlutterFragmentActivity() {
             adapter.bluetoothLeAdvertiser?.stopAdvertising(callback)
         } catch (_: Throwable) {
             // Safe no-op if Bluetooth turned off or stack tore down mid-sweep.
+        }
+    }
+
+    private fun chunkCount(): Int = (packBytes.size + PACK_CHUNK_BYTES - 1) / PACK_CHUNK_BYTES
+
+    /** `[total chunks: u16][chunk index: u16][bytes]` for the chunk this peer asked for last. */
+    private fun chunkFor(device: BluetoothDevice): ByteArray {
+        val index = packChunkByDevice[device.address] ?: 0
+        val total = chunkCount()
+        val start = (index * PACK_CHUNK_BYTES).coerceAtMost(packBytes.size)
+        val end = (start + PACK_CHUNK_BYTES).coerceAtMost(packBytes.size)
+        val body = packBytes.copyOfRange(start, end)
+        val out = ByteArray(4 + body.size)
+        out[0] = (total shr 8).toByte()
+        out[1] = total.toByte()
+        out[2] = (index shr 8).toByte()
+        out[3] = index.toByte()
+        System.arraycopy(body, 0, out, 4, body.size)
+        return out
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startPackServer(payload: ByteArray?): Boolean {
+        if (payload == null || payload.isEmpty()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+        ) {
+            return false
+        }
+        packBytes = payload
+        packChunkByDevice.clear()
+        if (packServer != null) return true
+        return try {
+            val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                ?: return false
+            if (manager.adapter?.isEnabled != true) return false
+            var server: BluetoothGattServer? = null
+            val callback = object : BluetoothGattServerCallback() {
+                override fun onCharacteristicReadRequest(
+                    device: BluetoothDevice,
+                    requestId: Int,
+                    offset: Int,
+                    characteristic: BluetoothGattCharacteristic
+                ) {
+                    try {
+                        val value = chunkFor(device)
+                        val from = offset.coerceIn(0, value.size)
+                        server?.sendResponse(
+                            device, requestId, BluetoothGatt.GATT_SUCCESS, offset,
+                            value.copyOfRange(from, value.size)
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                override fun onCharacteristicWriteRequest(
+                    device: BluetoothDevice,
+                    requestId: Int,
+                    characteristic: BluetoothGattCharacteristic,
+                    preparedWrite: Boolean,
+                    responseNeeded: Boolean,
+                    offset: Int,
+                    value: ByteArray?
+                ) {
+                    try {
+                        val ok = value != null && value.size == 2
+                        if (ok) {
+                            val index = ((value!![0].toInt() and 0xff) shl 8) or (value[1].toInt() and 0xff)
+                            packChunkByDevice[device.address] = index.coerceIn(0, maxOf(chunkCount() - 1, 0))
+                        }
+                        if (responseNeeded) {
+                            server?.sendResponse(
+                                device, requestId,
+                                if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE,
+                                offset, null
+                            )
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            server = manager.openGattServer(this, callback) ?: return false
+            val service = BluetoothGattService(PACK_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+            service.addCharacteristic(
+                BluetoothGattCharacteristic(
+                    PACK_CHUNK,
+                    BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+                )
+            )
+            server.addService(service)
+            packServer = server
+            true
+        } catch (_: Throwable) {
+            stopPackServer()
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopPackServer() {
+        val server = packServer ?: return
+        packServer = null
+        packChunkByDevice.clear()
+        try {
+            server.clearServices()
+            server.close()
+        } catch (_: Throwable) {
         }
     }
 }

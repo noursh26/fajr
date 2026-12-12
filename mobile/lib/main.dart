@@ -9,6 +9,7 @@ import 'app/app_scope.dart';
 import 'app/checkin_engine.dart';
 import 'core/api/http_fajr_backend.dart';
 import 'core/ble/mosque_mesh_service.dart';
+import 'core/mesh/mesh_pack_vault.dart';
 import 'core/crypto/ble_token_service.dart';
 import 'core/passkey/passkey_service.dart';
 import 'core/sync/offline_outbox_service.dart';
@@ -59,7 +60,9 @@ void main() {
   final clock = OfflineClockService();
   final mesh = MosqueMeshService(crypto);
   final outbox = OfflineOutboxService(apiBaseUrl: _apiUrl, crypto: crypto);
-  final backend = HttpFajrBackend(apiBaseUrl: _apiUrl, crypto: crypto, clock: clock, outbox: outbox);
+  final meshVault = MeshPackVault();
+  final backend = HttpFajrBackend(apiBaseUrl: _apiUrl, crypto: crypto, clock: clock, outbox: outbox, meshVault: meshVault);
+  mesh.relay = MeshPackRelay(vault: meshVault, apply: backend.applyRelayedPack);
 
   final services = AppServices(
     backend: backend,
