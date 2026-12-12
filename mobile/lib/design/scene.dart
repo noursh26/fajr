@@ -6,10 +6,9 @@ import 'tokens.dart';
 
 /// Brand photography shipped in `assets/brand/` (shared with the landing page).
 abstract final class BrandArt {
-  static const sanctuary = 'assets/brand/mobile-fajr-sanctuary.jpg';
-  static const firstLight = 'assets/brand/first-light-vertical.jpg';
-  static const courtyard = 'assets/brand/dawn-courtyard-hero.jpg';
-  static const lantern = 'assets/brand/dawn-milestone-lantern.jpg';
+  static const sanctuary = 'assets/brand/mobile-fajr-sanctuary.webp';
+  static const firstLight = 'assets/brand/first-light-vertical.webp';
+  static const courtyard = 'assets/brand/dawn-courtyard-hero.webp';
 }
 
 /// Where the user is in today's prayer journey. Each phase has its own light:

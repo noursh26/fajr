@@ -47,7 +47,12 @@ flutter:
   uses-material-design: true
   assets:
     - assets/models/
-    - assets/brand/
+    # Only the photographs the app shows (WebP, ~70% smaller than the JPEG masters
+    # on the landing page at the same resolution). Logos/icons in this folder are
+    # source files for launcher icons and are not bundled.
+    - assets/brand/mobile-fajr-sanctuary.webp
+    - assets/brand/first-light-vertical.webp
+    - assets/brand/dawn-courtyard-hero.webp
   fonts:
     - family: NotoKufiArabic
       fonts:
