@@ -394,6 +394,8 @@ jobs:
           chmod 644 ~/.ssh/known_hosts
 
       - name: Upload changed artifacts over SCP
+        # A stalled connection must fail fast and retry, not hold the deploy for hours.
+        timeout-minutes: 15
         env:
           SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
           SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
@@ -420,15 +422,17 @@ jobs:
             done
           }
 
-          retry_cmd ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
+          # Each attempt gets a hard limit: the files are a few MB to ~60 MB and normally take
+          # seconds, so a copy still running after 3 minutes has stalled and is retried.
+          retry_cmd timeout 60 ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${APP_DIR}/.deploy-tmp/apk'"
 
           if [ "$DEPLOY_ADMIN" = "true" ]; then
-            retry_cmd scp "${SSH_OPTS[@]}" -P "$SSH_PORT" admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
+            retry_cmd timeout 180 scp "${SSH_OPTS[@]}" -P "$SSH_PORT" admin-dist.tar.gz "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/admin-dist.tar.gz"
           fi
 
           if [ "$DEPLOY_MOBILE" = "true" ]; then
             VERSIONED_APK=$(python3 -c 'import json; print(json.load(open("apk-dist/release.json"))["file_name"])')
-            retry_cmd scp "${SSH_OPTS[@]}" -P "$SSH_PORT" "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
+            retry_cmd timeout 180 scp "${SSH_OPTS[@]}" -P "$SSH_PORT" "apk-dist/${VERSIONED_APK}" "apk-dist/release.json" \
               "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/apk/"
           fi
 
