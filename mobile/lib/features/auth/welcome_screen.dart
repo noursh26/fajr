@@ -5,8 +5,8 @@ import '../../core/api/models.dart';
 import '../../core/passkey/passkey_service.dart';
 import '../../design/components.dart';
 import '../../design/motion.dart';
+import '../../design/scene.dart';
 import '../../design/tokens.dart';
-import '../../design/visuals.dart';
 import 'login_screen.dart';
 import 'register_flow.dart';
 
@@ -72,7 +72,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const SizedBox(height: Gap.lg),
-                    const DawnHorizon(height: 280),
+                    const FajrScene(phase: ScenePhase.open, image: BrandArt.sanctuary, height: 300),
                     const SizedBox(height: Gap.lg),
                     FadeSlideIn(index: 2, child: Text('رجال الفجر', textAlign: TextAlign.center, style: t.displaySmall)),
                     const SizedBox(height: Gap.xs),

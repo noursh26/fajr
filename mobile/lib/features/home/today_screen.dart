@@ -11,6 +11,7 @@ import '../../core/sync/offline_outbox_service.dart';
 import '../../core/time/offline_clock_service.dart';
 import '../../design/components.dart';
 import '../../design/motion.dart';
+import '../../design/scene.dart';
 import '../../design/tokens.dart';
 import '../../design/visuals.dart';
 import '../assist/assist_sheet.dart';
@@ -40,7 +41,7 @@ class TodayScreen extends StatefulWidget {
   State<TodayScreen> createState() => _TodayScreenState();
 }
 
-class _TodayScreenState extends State<TodayScreen> {
+class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   UserSession? _session;
   CheckinStage _stage = CheckinStage.idle;
   int _pending = 0;
@@ -66,9 +67,39 @@ class _TodayScreenState extends State<TodayScreen> {
 
   bool get _canCheckIn => _schedule.isEmpty || _windowState().active != null;
 
+  /// The light of the hero scene follows the journey, so the state is read at a glance.
+  ScenePhase _phase(({FajrDayWindow? active, FajrDayWindow? next}) window) {
+    switch (_stage) {
+      case CheckinStage.approved:
+        return ScenePhase.approved;
+      case CheckinStage.rejected:
+        return ScenePhase.missed;
+      case CheckinStage.saving:
+      case CheckinStage.savedLocal:
+      case CheckinStage.pendingApproval:
+        return ScenePhase.awaiting;
+      default:
+        break;
+    }
+    final active = window.active;
+    if (active != null) return active.isTest ? ScenePhase.test : ScenePhase.open;
+    final next = window.next;
+    if (next != null && next.adhanUtcMs - _now.millisecondsSinceEpoch < const Duration(hours: 1).inMilliseconds) {
+      return ScenePhase.preDawn;
+    }
+    return ScenePhase.night;
+  }
+
+  static String _sceneImage(ScenePhase phase) => switch (phase) {
+        ScenePhase.approved => BrandArt.courtyard,
+        ScenePhase.open || ScenePhase.test || ScenePhase.awaiting => BrandArt.firstLight,
+        _ => BrandArt.sanctuary,
+      };
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
@@ -77,14 +108,35 @@ class _TodayScreenState extends State<TodayScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Coming back to the app (e.g. after a supervisor started test mode) pulls a fresh pack.
+    if (state == AppLifecycleState.resumed) _load(network: true);
+  }
+
+  /// [network]: also download a fresh offline pack (schedule, test mode, roster).
+  /// Offline this silently falls back to the cached pack.
+  Future<void> _load({bool network = false}) async {
     final s = context.services;
-    final session = s.session.session ?? _session;
-    if (session == null) return;
+    final cached = s.session.session ?? _session;
+    if (cached == null) return;
+    var session = cached;
+    if (network) {
+      try {
+        final updated = await s.backend.refreshSession(session);
+        if (!mounted) return;
+        if (s.session.session?.userId == updated.userId) s.session.set(updated);
+        session = updated;
+      } catch (_) {
+        // offline — keep the cached pack
+      }
+    }
+    if (!mounted) return;
     _session = session;
     s.checkin.startAutoSync(_onSyncReport);
 
@@ -305,6 +357,9 @@ class _TodayScreenState extends State<TodayScreen> {
           return (label: '$_pending بانتظار المزامنة', color: p.warning, icon: Icons.cloud_upload_rounded);
         }
         if (window.active != null) {
+          if (window.active!.isTest) {
+            return (label: 'نافذة تجريبية', color: p.info, icon: Icons.science_rounded);
+          }
           return (label: 'النافذة مفتوحة', color: p.success, icon: Icons.wb_twilight_rounded);
         }
         if (_schedule.isNotEmpty) {
@@ -327,13 +382,14 @@ class _TodayScreenState extends State<TodayScreen> {
     final confirmedStreak = _points?.currentStreak ?? session.currentStreak;
     final window = _windowState();
     final pill = _singleStatusPill(p, window);
+    final phase = _phase(window);
     final streakHint = _points?.hint ??
         (_stage == CheckinStage.savedLocal || _stage == CheckinStage.pendingApproval
             ? 'السلسلة والنقاط تُحدَّث بعد اعتماد الحضور من الخادم.'
             : null);
 
     return RefreshIndicator.adaptive(
-      onRefresh: _load,
+      onRefresh: () => _load(network: true),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         slivers: [
@@ -343,34 +399,14 @@ class _TodayScreenState extends State<TodayScreen> {
               padding: const EdgeInsets.fromLTRB(Gap.screen, Gap.md, Gap.screen, 120),
               sliver: SliverList.list(children: [
                 FadeSlideIn(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(_greeting(), style: t.bodyMedium),
-                          Text(session.firstName, style: t.displaySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          const SizedBox(height: 2),
-                          Row(children: [
-                            Icon(Icons.mosque_rounded, size: 14, color: p.secondaryLabel),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                session.mosqueName,
-                                style: t.bodySmall,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ]),
-                        ]),
-                      ),
-                      const SizedBox(width: Gap.sm),
-                      Flexible(
-                        flex: 0,
-                        child: StatusPill(label: pill.label, color: pill.color, icon: pill.icon),
-                      ),
-                    ],
+                  child: _TodayHero(
+                    phase: phase,
+                    image: _sceneImage(phase),
+                    greeting: _greeting(),
+                    name: session.firstName,
+                    mosque: session.mosqueName,
+                    pill: pill,
+                    isTest: window.active?.isTest ?? false,
                   ),
                 ),
                 const SizedBox(height: Gap.md),
@@ -502,7 +538,7 @@ class _TodayScreenState extends State<TodayScreen> {
         ]);
       case CheckinStage.scanning:
         return Column(children: [
-          const _Radar(),
+          StateGlyph(state: GlyphState.searching, color: p.accent, size: 120),
           const SizedBox(height: Gap.md),
           Text('نتأكد من وجودك في المسجد…', style: t.titleMedium),
           const SizedBox(height: 2),
@@ -510,6 +546,7 @@ class _TodayScreenState extends State<TodayScreen> {
         ]);
       case CheckinStage.bluetoothOff:
         return _StageSection(
+          glyph: GlyphState.bluetoothOff,
           icon: Icons.bluetooth_disabled_rounded,
           color: p.warning,
           title: 'شغّل البلوتوث',
@@ -521,6 +558,7 @@ class _TodayScreenState extends State<TodayScreen> {
         );
       case CheckinStage.qrFallback:
         return _StageSection(
+          glyph: GlyphState.peerNeeded,
           icon: Icons.qr_code_scanner_rounded,
           color: p.info,
           title: 'لم نجد أحداً حولك',
@@ -532,6 +570,7 @@ class _TodayScreenState extends State<TodayScreen> {
         );
       case CheckinStage.face:
         return _StageSection(
+          glyph: GlyphState.face,
           icon: Icons.face_retouching_natural_rounded,
           color: p.success,
           title: 'وجدنا المسجد — خطوة أخيرة',
@@ -540,15 +579,16 @@ class _TodayScreenState extends State<TodayScreen> {
           onAction: _confirmFace,
         );
       case CheckinStage.saving:
-        return const Center(child: Padding(padding: EdgeInsets.all(Gap.md), child: CircularProgressIndicator.adaptive()));
+        return Column(children: [
+          StateGlyph(state: GlyphState.sealing, color: p.accent),
+          const SizedBox(height: Gap.sm),
+          Text('نوقّع تسجيلك ونحفظه…', style: t.titleMedium, textAlign: TextAlign.center),
+          const SizedBox(height: 2),
+          Text('توقيع رقمي على هاتفك — لا تُغلق التطبيق', style: t.bodySmall, textAlign: TextAlign.center),
+        ]);
       case CheckinStage.savedLocal:
         return Column(children: [
-          Container(
-            width: 60,
-            height: 60,
-            decoration: BoxDecoration(color: p.warning.withValues(alpha: 0.2), shape: BoxShape.circle),
-            child: Icon(Icons.cloud_upload_rounded, color: p.warning, size: 32),
-          ),
+          StateGlyph(state: GlyphState.savedLocal, color: p.warning, size: 84),
           const SizedBox(height: Gap.sm),
           Text('حُفظ حضورك على الهاتف', style: t.headlineSmall, textAlign: TextAlign.center),
           const SizedBox(height: 4),
@@ -560,12 +600,7 @@ class _TodayScreenState extends State<TodayScreen> {
         ]);
       case CheckinStage.pendingApproval:
         return Column(children: [
-          Container(
-            width: 60,
-            height: 60,
-            decoration: BoxDecoration(color: p.info.withValues(alpha: 0.2), shape: BoxShape.circle),
-            child: Icon(Icons.hourglass_top_rounded, color: p.info, size: 32),
-          ),
+          StateGlyph(state: GlyphState.awaitingQuorum, color: p.info, size: 92),
           const SizedBox(height: Gap.sm),
           Text('بانتظار اعتماد الحضور', style: t.headlineSmall, textAlign: TextAlign.center),
           const SizedBox(height: 4),
@@ -579,14 +614,7 @@ class _TodayScreenState extends State<TodayScreen> {
         return ConfettiBurst(
           play: _celebrate,
           child: Column(children: [
-            PopIn(
-              child: Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(color: p.success, shape: BoxShape.circle),
-                child: Icon(Icons.check_rounded, color: p.background, size: 36),
-              ),
-            ),
+            StateGlyph(state: GlyphState.approved, color: p.success, size: 96),
             const SizedBox(height: Gap.sm),
             Text('تم اعتماد حضورك!', style: t.headlineSmall, textAlign: TextAlign.center),
             const SizedBox(height: 4),
@@ -600,12 +628,7 @@ class _TodayScreenState extends State<TodayScreen> {
       case CheckinStage.rejected:
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(color: p.danger.withValues(alpha: 0.18), shape: BoxShape.circle),
-              child: Icon(Icons.error_outline_rounded, color: p.danger),
-            ),
+            StateGlyph(state: GlyphState.rejected, color: p.danger, size: 56),
             const SizedBox(width: Gap.sm),
             Expanded(child: Text('لم يُعتمد التسجيل', style: t.titleMedium)),
           ]),
@@ -621,6 +644,7 @@ class _TodayScreenState extends State<TodayScreen> {
 }
 
 class _StageSection extends StatelessWidget {
+  final GlyphState glyph;
   final IconData icon;
   final Color color;
   final String title;
@@ -631,6 +655,7 @@ class _StageSection extends StatelessWidget {
   final VoidCallback? onSecondary;
 
   const _StageSection({
+    required this.glyph,
     required this.icon,
     required this.color,
     required this.title,
@@ -646,12 +671,7 @@ class _StageSection extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(color: color.withValues(alpha: 0.16), shape: BoxShape.circle),
-          child: Icon(icon, color: color),
-        ),
+        StateGlyph(state: glyph, color: color, size: 56),
         const SizedBox(width: Gap.sm),
         Expanded(child: Text(title, style: t.titleMedium)),
       ]),
@@ -692,7 +712,7 @@ class _FajrWindowStrip extends StatelessWidget {
     double progress;
     if (active != null) {
       final left = Duration(milliseconds: active!.windowClosesUtcMs - ms);
-      title = 'نافذة الفجر مفتوحة الآن';
+      title = active!.isTest ? 'نافذة التجربة مفتوحة' : 'نافذة الفجر مفتوحة الآن';
       big = _fmt(left);
       progress = 1 - left.inMilliseconds / math.max(1, active!.windowClosesUtcMs - active!.adhanUtcMs);
     } else if (next != null) {
@@ -729,6 +749,8 @@ class _FajrWindowStrip extends StatelessWidget {
           ),
           if (!hasSchedule)
             Text('تظهر المواعيد بعد أول مزامنة مع الإنترنت', style: t.bodySmall)
+          else if (active != null && active!.isTest)
+            Text('تجربة — يستطيع المشرف حذف سجلاتها لاحقاً', style: t.bodySmall)
           else if (active != null)
             Text('الإقامة ${clock(DateTime.fromMillisecondsSinceEpoch(active!.iqamahUtcMs))}', style: t.bodySmall)
           else if (next != null)
@@ -744,15 +766,6 @@ class _FajrWindowStrip extends StatelessWidget {
             ),
           ),
         ]),
-      ),
-      const SizedBox(width: Gap.md),
-      ClipPath(
-        clipper: ShapeBorderClipper(shape: continuous(Radii.tile)),
-        child: SizedBox(
-          width: 84,
-          height: 84,
-          child: DawnHorizon(height: 84, progress: active != null ? 1 : 0.35 + 0.65 * progress),
-        ),
       ),
     ]);
   }
@@ -856,53 +869,125 @@ class _QuickAction extends StatelessWidget {
   }
 }
 
-/// Expanding rings while the Bluetooth sweep runs.
-class _Radar extends StatefulWidget {
-  const _Radar();
-  @override
-  State<_Radar> createState() => _RadarState();
-}
+/// Photographic hero: the light of the scene is the day's status.
+class _TodayHero extends StatelessWidget {
+  final ScenePhase phase;
+  final String image;
+  final String greeting;
+  final String name;
+  final String mosque;
+  final ({String label, Color color, IconData icon}) pill;
+  final bool isTest;
 
-class _RadarState extends State<_Radar> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!Motion.reduced(context) && !_c.isAnimating) _c.repeat();
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
+  const _TodayHero({
+    required this.phase,
+    required this.image,
+    required this.greeting,
+    required this.name,
+    required this.mosque,
+    required this.pill,
+    required this.isTest,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final p = FajrPalette.of(context);
-    return SizedBox(
-      width: 120,
-      height: 120,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (_, __) => Stack(alignment: Alignment.center, children: [
-          for (var i = 0; i < 3; i++)
-            Builder(builder: (_) {
-              final v = (_c.value + i / 3) % 1;
-              return Transform.scale(
-                scale: 0.3 + v * 0.7,
-                child: Container(
-                  decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: p.accent.withValues(alpha: 1 - v), width: 2)),
-                ),
-              );
-            }),
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle),
-            child: Icon(Icons.bluetooth_searching_rounded, color: p.onAccent),
+    final t = Theme.of(context).textTheme;
+    const onImage = Color(0xFFFFF7EA);
+    return FajrScene(
+      phase: phase,
+      image: image,
+      height: 196,
+      child: Padding(
+        padding: const EdgeInsets.all(Gap.md),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            const Spacer(),
+            AnimatedSwitcher(
+              duration: Motion.of(context, Motion.medium),
+              transitionBuilder: (c, a) => FadeTransition(
+                opacity: a,
+                child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(CurvedAnimation(parent: a, curve: Motion.pop)), child: c),
+              ),
+              child: _GlassPill(key: ValueKey(pill.label), label: pill.label, icon: pill.icon, color: pill.color),
+            ),
+          ]),
+          const Spacer(),
+          if (isTest) ...[
+            const _TestModeBanner(),
+            const SizedBox(height: Gap.xs),
+          ],
+          Text(greeting, style: t.bodyMedium?.copyWith(color: onImage.withValues(alpha: 0.85))),
+          Text(
+            name,
+            style: t.displaySmall?.copyWith(color: onImage, height: 1.1),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
+          const SizedBox(height: 2),
+          Row(children: [
+            Icon(Icons.mosque_rounded, size: 14, color: onImage.withValues(alpha: 0.8)),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                mosque,
+                style: t.bodySmall?.copyWith(color: onImage.withValues(alpha: 0.8)),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
+}
+
+class _GlassPill extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color color;
+  const _GlassPill({super.key, required this.label, required this.icon, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    // On dark glass, low-luminance state colours (e.g. the grey "closed") lose
+    // contrast: lift them toward white while keeping their hue.
+    final ink = color.computeLuminance() < 0.3 ? Color.lerp(color, Colors.white, 0.65)! : color;
+    return Semantics(
+      liveRegion: true,
+      label: label,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: ShapeDecoration(
+          color: const Color(0xCC0B1218),
+          shape: StadiumBorder(side: BorderSide(color: ink.withValues(alpha: 0.6))),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 14, color: ink),
+          const SizedBox(width: 4),
+          Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ink, height: 1.2)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Shown while a supervisor's test window is live: tells the user plainly that
+/// this is a rehearsal, so a later purge of these records never surprises them.
+class _TestModeBanner extends StatelessWidget {
+  const _TestModeBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: ShapeDecoration(color: const Color(0xFF6A4CC2).withValues(alpha: 0.85), shape: const StadiumBorder()),
+        child: const Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.science_rounded, size: 14, color: Colors.white),
+          SizedBox(width: 6),
+          Text('وضع تجريبي — جرّب التسجيل الآن', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
         ]),
       ),
     );
