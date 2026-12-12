@@ -312,7 +312,18 @@ class FakeEngine implements CheckinEngine {
   Future<String?> validateOwnFace(FaceCapture capture) async => ownFaceProblem;
 
   @override
-  Future<String?> validatePeerFace(FaceCapture capture) async => peerFaceProblem;
+  Future<PeerVerdict> verifyPeerFace({
+    required AssistTarget target,
+    required FaceCapture capture,
+    required int recorderId,
+    required bool asSupervisor,
+  }) async {
+    if (peerFaceProblem != null) return PeerVerdict.blocked(peerFaceProblem!);
+    if (!target.hasBiometric) {
+      return asSupervisor ? const PeerVerdict.needsCosign() : PeerVerdict.blocked('${target.name} لم يسجّل وجهه بعد');
+    }
+    return const PeerVerdict.verified(0.9);
+  }
 
   @override
   Future<void> saveOwnFace(FaceCapture capture) async => calls.add('saveOwnFace');

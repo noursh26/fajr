@@ -8,7 +8,7 @@ import 'support/harness.dart';
 void main() {
   testWidgets('friend check-in: face only, no codes, friends without a face are disabled', (tester) async {
     setPhone(tester);
-    final engine = FakeEngine();
+    final engine = FakeEngine()..done = true;
     await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
     await openAssist(tester);
     await settle(tester);
@@ -26,8 +26,39 @@ void main() {
     await settle(tester);
     expect(find.byType(PinPad), findsNothing);
     await tester.tap(find.text('مسح الوجه'));
-    await settle(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(engine.calls, contains('assist:21:face'));
+    expect(find.text('تم التحقق من وجه عبدالله سامي'), findsOneWidget);
+    await settle(tester);
+    await unmount(tester);
+  });
+
+  testWidgets('a face that is not the friend\'s is refused on the phone and nothing is saved', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine()
+      ..done = true
+      ..peerFaceProblem = 'هذا ليس وجه عبدالله سامي — لم يُسجَّل شيء';
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
+    await openAssist(tester);
+    await tester.tap(find.text('عبدالله سامي'));
+    await settle(tester);
+    await tester.tap(find.text('مسح الوجه'));
+    await settle(tester);
+    expect(engine.calls.where((c) => c.startsWith('assist:')), isEmpty);
+    expect(find.text('هذا ليس وجه عبدالله سامي — لم يُسجَّل شيء'), findsOneWidget);
+    expect(find.textContaining('تم التحقق'), findsNothing);
+    expect(find.text('جزاك الله خيراً!'), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a member who has not checked in themselves cannot vouch for a friend', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine();
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
+    await openAssist(tester);
+    expect(find.text('سجّل حضورك أنت أولاً'), findsOneWidget);
+    expect(find.text('عبدالله سامي'), findsNothing);
     await unmount(tester);
   });
 
@@ -40,8 +71,11 @@ void main() {
     await tester.tap(find.text('حمزة ماهر'));
     await settle(tester);
     await tester.tap(find.text('مسح الوجه'));
-    await settle(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(engine.calls, contains('assist:22:face'));
+    expect(find.text('حُفظ بانتظار تأكيد مشرف آخر'), findsOneWidget);
+    await settle(tester);
     await unmount(tester);
   });
 }

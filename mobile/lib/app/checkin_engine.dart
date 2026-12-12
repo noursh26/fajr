@@ -2,9 +2,12 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../core/ai/face_guard.dart';
+import '../core/ai/face_guard_store.dart';
 import '../core/ai/face_geometry.dart';
 import '../core/ai/face_model_spec.dart';
 import '../core/api/models.dart';
+export '../core/ai/face_guard.dart' show PeerVerdict, PeerVerdictKind;
 import '../core/ble/mosque_mesh_service.dart';
 import '../core/crypto/ble_token_service.dart';
 import '../core/sync/offline_outbox_service.dart';
@@ -82,8 +85,14 @@ abstract class CheckinEngine {
   /// Null when the live face matches the account owner, otherwise a message.
   Future<String?> validateOwnFace(FaceCapture capture);
 
-  /// Null when the face is NOT the recorder's own face (assisted check-in).
-  Future<String?> validatePeerFace(FaceCapture capture);
+  /// Decides, on the phone and offline, whether [capture] is really [target]'s live face.
+  /// Nothing may be saved unless this says verified (or needsCosign for a supervisor).
+  Future<PeerVerdict> verifyPeerFace({
+    required AssistTarget target,
+    required FaceCapture capture,
+    required int recorderId,
+    required bool asSupervisor,
+  });
 
   Future<void> saveOwnFace(FaceCapture capture);
 }
@@ -355,13 +364,26 @@ class DeviceCheckinEngine implements CheckinEngine {
   }
 
   @override
-  Future<String?> validatePeerFace(FaceCapture capture) async {
+  Future<PeerVerdict> verifyPeerFace({
+    required AssistTarget target,
+    required FaceCapture capture,
+    required int recorderId,
+    required bool asSupervisor,
+  }) async {
     final (centroid, model) = await _ownFace();
-    // Without a comparable local enrolment the server still checks the recorder's face.
-    if (centroid == null || !_comparable(centroid, model, capture)) return null;
-    return FaceGeometry.cosine(capture.embedding, centroid) >= FaceModelSpec.of(capture.modelVersion).duplicate
-        ? 'هذا وجهك أنت! وجّه الكاميرا إلى وجه صديقك'
-        : null;
+    final own = centroid != null && _comparable(centroid, model, capture) ? centroid : null;
+    return PeerFaceVerifier.verify(
+      pack: await FaceGuardStore.load(),
+      nowUtcMs: await clock.currentMonotonicUtcMs(),
+      targetId: target.id,
+      targetName: target.name,
+      recorderId: recorderId,
+      asSupervisor: asSupervisor,
+      probe: capture.embedding,
+      liveness: capture.livenessScore,
+      probeModel: capture.modelVersion,
+      ownLocalCentroid: own,
+    );
   }
 
   @override

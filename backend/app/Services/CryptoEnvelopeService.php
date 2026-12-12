@@ -625,4 +625,34 @@ class CryptoEnvelopeService
             'similarity' => $sim,
         ];
     }
+
+    /** A rival member must trail the matched friend by at least this much similarity. */
+    public const PEER_AMBIGUITY_MARGIN = 0.05;
+
+    /**
+     * True when the probe looks as much like another enrolled member of the mosque as like
+     * the chosen friend, so the check-in could land on the wrong person. Mirrors the phone's
+     * offline check (which is slightly stricter, so what passes there passes here).
+     *
+     * @param  list<float>  $probeVector
+     */
+    public function isAmbiguousPeerMatch(int $mosqueId, User $recorder, User $target, array $probeVector, float $targetSimilarity): bool
+    {
+        $model = $target->biometric?->model_version;
+        $match = $this->matchThreshold($model);
+        $rivals = UserBiometric::query()
+            ->where('model_version', $model)
+            ->whereNotIn('user_id', [$target->id, $recorder->id])
+            ->whereHas('user', fn ($q) => $q->where('mosque_id', $mosqueId)->where('status', 'active'))
+            ->get(['user_id', 'encrypted_centroid_aes256gcm']);
+
+        foreach ($rivals as $rival) {
+            $sim = $this->cosineSimilarity($probeVector, $this->decryptVector($rival->encrypted_centroid_aes256gcm));
+            if ($sim >= $match && $sim >= $targetSimilarity - self::PEER_AMBIGUITY_MARGIN) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

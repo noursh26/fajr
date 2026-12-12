@@ -16,6 +16,10 @@ class Pressable extends StatefulWidget {
   final bool haptic;
   final String? semanticLabel;
 
+  /// Fade when disabled. Off for controls that draw their own solid disabled look, so nothing
+  /// behind them (a photo) shows through.
+  final bool dimWhenDisabled;
+
   const Pressable({
     super.key,
     required this.child,
@@ -24,6 +28,7 @@ class Pressable extends StatefulWidget {
     this.pressedScale = 0.96,
     this.haptic = true,
     this.semanticLabel,
+    this.dimWhenDisabled = true,
   });
 
   @override
@@ -62,7 +67,7 @@ class _PressableState extends State<Pressable> {
           duration: _down ? const Duration(milliseconds: 90) : const Duration(milliseconds: 260),
           curve: _down ? Motion.press : Curves.easeOutBack,
           child: AnimatedOpacity(
-            opacity: !enabled ? 0.45 : (_down ? 0.86 : 1),
+            opacity: !enabled ? (widget.dimWhenDisabled ? 0.45 : 1) : (_down ? 0.86 : 1),
             duration: const Duration(milliseconds: 120),
             child: widget.child,
           ),

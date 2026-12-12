@@ -49,6 +49,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   int _pending = 0;
   PointsSummary? _points;
   List<FajrDayWindow> _schedule = const [];
+
+  /// Until the prayer times are read nothing is open: an empty list must never mean "open".
+  bool _scheduleLoaded = false;
   Timer? _ticker;
   String? _faceError;
   String? _gpsError;
@@ -70,7 +73,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     return (active: current, next: next);
   }
 
-  bool get _canCheckIn => _schedule.isEmpty || _windowState().active != null;
+  /// Check-in, the QR code and friend check-in exist only inside a Fajr window.
+  bool get _canCheckIn => _scheduleLoaded && _schedule.isNotEmpty && _windowState().active != null;
 
   /// The light of the hero scene follows the journey, so the state is read at a glance.
   ScenePhase _phase(({FajrDayWindow? active, FajrDayWindow? next}) window) {
@@ -158,6 +162,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     setState(() {
       _pending = pending;
       _schedule = schedule;
+      _scheduleLoaded = true;
       _applyTodayState(todayState);
     });
     await _refreshPoints();
@@ -313,7 +318,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   Future<void> _scanPeerQr() async {
     final s = context.services;
     final session = s.session.session ?? _session;
-    if (session == null) return;
+    if (session == null || !_canCheckIn) return;
     final sighting = await s.openPeerQr(context, session);
     if (sighting == null || !mounted) return;
     s.checkin.addPeerSighting(sighting);
@@ -368,6 +373,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   }
 
   void _openAssist() {
+    if (!_canCheckIn) return;
     showFajrSheet<void>(context, expand: true, builder: (_) => AssistSheet(onSaved: _refreshPending));
   }
 
@@ -434,7 +440,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         top: 0,
         left: 0,
         right: 0,
-        height: MediaQuery.sizeOf(context).height * 0.52,
+        // The whole picture, edge to edge: its height follows its own proportions (≈ 9:16)
+        // so the lit doorway at the bottom of the photo is never cropped away.
+        height: math.min(MediaQuery.sizeOf(context).width * 16 / 9, MediaQuery.sizeOf(context).height * 0.9),
         child: _ScrollBackdrop(controller: _scroll, phase: phase, image: _sceneImage(phase)),
       ),
       RefreshIndicator.adaptive(
@@ -501,6 +509,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: Gap.lg),
                   FadeSlideIn(index: 3, child: _StreakCard(streak: confirmedStreak, hint: streakHint)),
+                  // Friend check-in and the QR code only exist while the Fajr window is open.
+                  if (_canCheckIn) ...[
                   const SizedBox(height: Gap.sm),
                   FadeSlideIn(
                     index: 4,
@@ -524,6 +534,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                       ),
                     ]),
                   ),
+                  ],
                 ]),
               ),
             ),
@@ -585,15 +596,23 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
               : null;
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text(
-              nextTime != null
-                  ? 'يُفتح التسجيل تلقائياً عند أذان الفجر الساعة $nextTime.'
-                  : 'نلتقي فجر الغد بإذن الله عند أذان الفجر.',
+              !_scheduleLoaded
+                  ? 'نقرأ مواقيت الصلاة…'
+                  : _schedule.isEmpty
+                      ? 'افتح التطبيق وأنت متصل بالإنترنت مرة واحدة لتنزيل مواقيت الفجر.'
+                      : nextTime != null
+                          ? 'يُفتح التسجيل تلقائياً عند أذان الفجر الساعة $nextTime.'
+                          : 'نلتقي فجر الغد بإذن الله عند أذان الفجر.',
               style: t.bodyMedium?.copyWith(color: p.secondaryLabel),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: Gap.md),
             FajrButton(
-              label: nextTime != null ? 'لم تفتح نافذة الفجر بعد' : 'أُغلقت نافذة الفجر لليوم',
+              label: !_scheduleLoaded || _schedule.isEmpty
+                  ? 'التسجيل غير متاح الآن'
+                  : nextTime != null
+                      ? 'لم تفتح نافذة الفجر بعد'
+                      : 'أُغلقت نافذة الفجر لليوم',
               icon: Icons.schedule_rounded,
               onPressed: null,
             ),
@@ -603,9 +622,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           FajrButton(label: 'سجّل حضور الفجر', icon: Icons.touch_app_rounded, onPressed: _startCheckin),
           const SizedBox(height: Gap.xs),
           Text(
-            _schedule.isEmpty
-                ? 'تُحفظ البصمة محلياً ويُتحقق من نافذة الفجر عند المزامنة.'
-                : 'يعمل بدون إنترنت داخل المسجد — يُعتمد بعد المزامنة مع الخادم.',
+            'يعمل بدون إنترنت داخل المسجد — يُعتمد بعد المزامنة مع الخادم.',
             style: t.bodySmall,
             textAlign: TextAlign.center,
           ),
@@ -950,28 +967,36 @@ class _ScrollBackdrop extends StatelessWidget {
         colorFilter: missed
             ? const ColorFilter.matrix([0.33, 0.59, 0.11, 0, 0, 0.33, 0.59, 0.11, 0, 0, 0.33, 0.59, 0.11, 0, 0, 0, 0, 0, 1, 0])
             : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
-        child: Image.asset(image, fit: BoxFit.cover, alignment: Alignment.topCenter, gaplessPlayback: true, filterQuality: FilterQuality.medium),
+        child: Image.asset(image, fit: BoxFit.cover, alignment: Alignment.bottomCenter, gaplessPlayback: true, filterQuality: FilterQuality.medium),
       ),
     );
-    // Dissolve the bottom and the sides into the page background.
+    // Nearly the whole photo shows as it is: only the last stretch melts into the page so
+    // there is no hard edge, and a light veil keeps the timer readable over it.
     final masked = ShaderMask(
       blendMode: BlendMode.dstIn,
       shaderCallback: (r) => const LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: [Colors.white, Color(0x99FFFFFF), Colors.transparent],
-        stops: [0.0, 0.5, 1.0],
+        colors: [Colors.white, Colors.white, Colors.transparent],
+        stops: [0.0, 0.82, 1.0],
       ).createShader(r),
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (r) => const LinearGradient(
-          colors: [Color(0x33FFFFFF), Colors.white, Colors.white, Color(0x33FFFFFF)],
-          stops: [0.0, 0.25, 0.75, 1.0],
-        ).createShader(r),
-        child: photo,
-      ),
+      child: Stack(fit: StackFit.expand, children: [
+        photo,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: dark
+                  ? const [Color(0x40000000), Color(0x14000000), Color(0x00000000)]
+                  : const [Color(0x8CFFFFFF), Color(0x66FFFFFF), Color(0x40FFFFFF)],
+              stops: const [0.0, 0.45, 1.0],
+            ),
+          ),
+        ),
+      ]),
     );
-    final base = Opacity(opacity: dark ? 0.42 : 0.28, child: masked);
+    final base = Opacity(opacity: dark ? 0.95 : 0.85, child: masked);
     if (reduced) return IgnorePointer(child: base);
     return IgnorePointer(
       child: RepaintBoundary(
@@ -1015,10 +1040,10 @@ class _SoftSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final box = DecoratedBox(
       decoration: ShapeDecoration(
-        color: p.surface.withValues(alpha: dark ? 0.5 : 0.65),
+        // Solid: cards never let the photo show through (readability first).
+        color: p.surface,
         shape: continuous(radius, side: BorderSide(color: p.separator)),
       ),
       child: Padding(padding: padding, child: child),
@@ -1142,7 +1167,7 @@ class _GlassPill extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: ShapeDecoration(
-          color: const Color(0xCC0B1218),
+          color: const Color(0xFF0B1218),
           shape: StadiumBorder(side: BorderSide(color: ink.withValues(alpha: 0.6))),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [

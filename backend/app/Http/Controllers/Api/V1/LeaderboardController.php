@@ -21,14 +21,14 @@ class LeaderboardController extends Controller
         return match ($scope) {
             'mosque' => response()->json([
                 'scope' => 'mosque',
-                'entries' => $this->leaderboards->getStudentLeaderboard(
+                'entries' => $this->public($this->leaderboards->getStudentLeaderboard(
                     $campaign,
                     $request->integer('mosque_id') ?: $request->user()?->mosque_id
-                ),
+                )),
             ]),
             'global' => response()->json([
                 'scope' => 'global',
-                'entries' => $this->leaderboards->getStudentLeaderboard($campaign, null),
+                'entries' => $this->public($this->leaderboards->getStudentLeaderboard($campaign, null)),
             ]),
             'mosques' => response()->json([
                 'scope' => 'mosques',
@@ -36,5 +36,17 @@ class LeaderboardController extends Controller
             ]),
             default => response()->json(['message' => 'نطاق الصدارة غير صالح.'], 422),
         };
+    }
+
+    /**
+     * Members see ranks and points, never each other's internal trust score (it would show
+     * who is under review).
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @return list<array<string, mixed>>
+     */
+    private function public(array $entries): array
+    {
+        return array_map(fn (array $e) => array_diff_key($e, ['trust_score' => true]), $entries);
     }
 }

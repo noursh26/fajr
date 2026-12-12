@@ -228,16 +228,13 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
             ->assertJsonPath('user.username', 'ahmad_adult')
             ->assertJsonPath('biometric_uid', $adultBiometricUid);
 
-        // Authenticated 1:N face identification returns the unique user matching the live face
+        // A regular member may not name someone from their face (privacy): supervisors only.
         $this->withToken($faceLoginRes->json('token'))
             ->postJson('/api/v1/auth/identify-face', [
                 'face_embedding' => $this->makeDeterministicFaceVector(29, 0.04),
                 'liveness_score' => 0.91,
             ])
-            ->assertOk()
-            ->assertJsonPath('matched', true)
-            ->assertJsonPath('user.name', 'عمر بن سعيد')
-            ->assertJsonPath('biometric_uid', $minor1Bio->biometric_uid);
+            ->assertForbidden();
 
         // Verify ML-DSA-65 + SHA3-256 audit chain integrity across all events
         $chain = app(PostQuantumAuditService::class)->verifyChain();
