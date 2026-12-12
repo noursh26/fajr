@@ -266,6 +266,14 @@ class FakeEngine implements CheckinEngine {
   @override
   void addPeerSighting(CapturedBleSighting sighting) => calls.add('qr');
 
+  bool gpsFix = true;
+
+  @override
+  Future<bool> prepareGpsOnly() async {
+    calls.add('gps');
+    return gpsFix;
+  }
+
   @override
   Future<void> saveSelfCheckin({required int mosqueId, required int userId, required double liveness}) async {
     calls.add('self:$mosqueId:$userId');

@@ -242,6 +242,8 @@ class ZeroTrustConsensusService
                         $checkin->confidence_score = max($checkin->confidence_score, 0.55);
                         $checkin->save();
                     }
+                } elseif ($checkin->primary_method === 'gps_only') {
+                    $this->decideGpsOnlyCheckin($checkin, $campaign, $inMain, $edges);
                 }
             }
 
@@ -272,6 +274,43 @@ class ZeroTrustConsensusService
      *
      * @param  array<int, int>  $mainSet
      */
+    /**
+     * A phone alone in the mosque (no Bluetooth peer, no QR). It already passed the hard
+     * gates at sync: inside the geofence, no mock location, no clock tampering, inside the
+     * window, live face. GPS alone is weaker evidence than a peer, so:
+     *  - absolutely trusted users are approved (they are trusted by definition);
+     *  - inside a supervisor's test window it is approved (records are flagged and purgeable);
+     *  - if a peer's Bluetooth did see this phone after all, it counts like a mesh check-in;
+     *  - everyone else waits for a supervisor (co-sign) or the admin — never auto-rejected.
+     * GPS-only approvals never grow trust.
+     */
+    private function decideGpsOnlyCheckin(Checkin $checkin, Campaign $campaign, bool $inMain, int $edges): void
+    {
+        if ($checkin->status === Checkin::STATUS_APPROVED) {
+            $checkin->save();
+
+            return;
+        }
+
+        $student = $checkin->student;
+        $absolute = $student !== null && $student->is_absolute_trusted && $student->effectiveTrustScore() >= 1.0;
+
+        if ($absolute || $checkin->is_test || ($inMain && $edges >= 1)) {
+            $checkin->confidence_score = $edges >= 1
+                ? min(1.0, round(0.75 + min(0.25, $edges * 0.08), 4))
+                : ($absolute ? 0.80 : 0.60);
+            $this->approveCheckinAndUpdateRewards($checkin, $campaign, false);
+
+            return;
+        }
+
+        if ($checkin->status !== Checkin::STATUS_PENDING_REVIEW) {
+            $checkin->status = Checkin::STATUS_PENDING_REVIEW;
+            $checkin->confidence_score = max((float) $checkin->confidence_score, 0.40);
+        }
+        $checkin->save();
+    }
+
     public function evaluateWitnessCheckin(
         Checkin $checkin,
         Campaign $campaign,

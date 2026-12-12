@@ -143,7 +143,8 @@ class OfflineSyncController extends Controller
 
             'self_checkin' => ['nullable', 'array'],
             'self_checkin.idempotency_key' => ['nullable', 'string', 'max:100'],
-            'self_checkin.primary_method' => ['nullable', 'in:ble_mesh,peer_qr'],
+            // gps_only: one phone alone in the mosque. Same hard GPS gates; see ZeroTrustConsensusService.
+            'self_checkin.primary_method' => ['nullable', 'in:ble_mesh,peer_qr,gps_only'],
             'self_checkin.gps_lat' => ['required_with:self_checkin', 'numeric', 'between:-90,90'],
             'self_checkin.gps_lng' => ['required_with:self_checkin', 'numeric', 'between:-180,180'],
             'self_checkin.gps_utc_ms' => ['required_with:self_checkin', 'integer'],

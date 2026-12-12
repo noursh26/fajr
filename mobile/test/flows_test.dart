@@ -231,6 +231,26 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('one phone alone: GPS-only check-in, and a missing fix is explained', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine()
+      ..outcome = ProbeOutcome.nobody
+      ..gpsFix = false;
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
+    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'لا أحد معي — سجّل بموقعي (GPS)');
+    expect(find.text('لم نجد أحداً حولك'), findsOneWidget);
+    expect(find.textContaining('تعذّر تحديد موقعك'), findsOneWidget);
+
+    engine.gpsFix = true;
+    await tapText(tester, 'لا أحد معي — سجّل بموقعي (GPS)');
+    expect(find.text('موقعك داخل المسجد — خطوة أخيرة'), findsOneWidget);
+    await tapText(tester, 'تأكيد بالوجه');
+    expect(engine.calls, ['probe', 'gps', 'gps', 'self:${demoSession.mosqueId}:${demoSession.userId}']);
+    expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
+    await unmount(tester);
+  });
+
   testWidgets('a face that does not match is refused and nothing is saved', (tester) async {
     setPhone(tester);
     final engine = FakeEngine()..ownFaceProblem = 'الوجه لا يطابق صاحب الحساب';
