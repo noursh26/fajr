@@ -90,7 +90,7 @@ class DawnDial extends StatefulWidget {
   });
 
   /// Stroke width, shared with the camera inset so the camera sits just inside the ring.
-  static double strokeOf(double size) => size * 0.032;
+  static double strokeOf(double size) => size * 0.042;
 
   /// Space between the edge of the dial and its content (the camera / the middle).
   static double insetOf(double size) => size * 0.085;
@@ -100,7 +100,7 @@ class DawnDial extends StatefulWidget {
 }
 
 class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin {
-  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
 
   @override
   void didChangeDependencies() {
@@ -146,8 +146,9 @@ class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin
           duration: slow,
           curve: Motion.enter,
           builder: (context, ticks, child) => TweenAnimationBuilder<double>(
+            // The ring folds into the star (and unfolds back) slowly enough to be seen.
             tween: Tween(end: ring == DialRing.spinning ? 1 : 0),
-            duration: Motion.of(context, Motion.medium),
+            duration: Motion.of(context, const Duration(milliseconds: 750)),
             builder: (context, spinning, child) => TweenAnimationBuilder<double>(
               // Draws itself in on first show, then follows the clock smoothly.
               tween: Tween(begin: 0, end: switch (ring) { DialRing.full => 1.0, DialRing.face => 1.0, _ => widget.value.clamp(0.0, 1.0) }),
@@ -235,37 +236,27 @@ class _DialPainter extends CustomPainter {
     final rect = Rect.fromCircle(center: center, radius: radius);
     final arcAlpha = (1 - ticks).clamp(0.0, 1.0);
 
-    // The continuous ring (timer / full).
+    // The continuous ring (timer / full). While the phone checks, this same line folds into
+    // an interlaced eight-pointed star (khatam), so the loader is the ring itself, not a
+    // spinner laid on top of it.
     if (arcAlpha > 0) {
-      canvas.drawCircle(center, radius, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = stroke
-        ..color = track.withValues(alpha: track.a * arcAlpha));
-      final shown = value * (1 - spinning * 0.65);
+      final fold = spinning.clamp(0.0, 1.0);
+      if (fold < 0.002) {
+        canvas.drawCircle(center, radius, Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..color = track.withValues(alpha: track.a * arcAlpha));
+      } else {
+        _drawKhatam(canvas, center, radius, stroke, fold, arcAlpha);
+      }
+      final shown = value * (1 - fold);
       if (shown > 0.001) {
         canvas.drawArc(rect, -math.pi / 2, math.pi * 2 * shown, false, Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = stroke
           ..strokeCap = StrokeCap.round
-          ..color = color.withValues(alpha: arcAlpha * (1 - spinning * 0.6)));
+          ..color = color.withValues(alpha: arcAlpha * (1 - fold)));
       }
-    }
-
-    // The checking spinner: a comet that runs around the ring.
-    if (spinning > 0.01) {
-      final start = -math.pi / 2 + spinPhase * 2 * math.pi;
-      const sweep = math.pi * 0.55;
-      final shader = SweepGradient(
-        startAngle: 0,
-        endAngle: sweep,
-        colors: [color.withValues(alpha: 0), color.withValues(alpha: spinning)],
-        transform: GradientRotation(start),
-      ).createShader(rect);
-      canvas.drawArc(rect, start, sweep, false, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = stroke * 1.15
-        ..strokeCap = StrokeCap.round
-        ..shader = shader);
     }
 
     // Face ticks.
@@ -311,6 +302,66 @@ class _DialPainter extends CustomPainter {
         canvas.drawLine(center + dir * r0, center + dir * (r0 + len), tickPaint);
       }
     }
+  }
+
+  /// Zigzag periods around the ring. Sixteen keeps each diamond large enough to read on a
+  /// small phone and matches the sixteen-fold rosettes of Damascene woodwork.
+  static const _periods = 16;
+
+  /// Triangle wave, 0 at a tip and 1 at a valley, [_periods] times round the circle.
+  static double _tri(double t) {
+    final x = (t * _periods) % 1.0;
+    return 1 - (2 * x - 1).abs();
+  }
+
+  /// The ring line, pushed inwards by [depth] along a zigzag that has moved [shift] periods.
+  /// [mirror] swaps tips and valleys. At depth 0 both are exactly the circle, so the same
+  /// line bends into the pattern and back.
+  static Path _zigzag(Offset c, double radius, double depth, double shift, bool mirror) {
+    final path = Path();
+    const steps = _periods * 24;
+    for (var k = 0; k <= steps; k++) {
+      final t = k / steps;
+      final w = _tri(t + shift / _periods);
+      final r = radius - depth * (mirror ? 1 - w : w);
+      final a = -math.pi / 2 + t * 2 * math.pi;
+      final pt = c + Offset(math.cos(a), math.sin(a)) * r;
+      k == 0 ? path.moveTo(pt.dx, pt.dy) : path.lineTo(pt.dx, pt.dy);
+    }
+    return path..close();
+  }
+
+  void _drawKhatam(Canvas canvas, Offset c, double radius, double stroke, double fold, double alpha) {
+    // The ring splits into two zigzags that cross each other: a band of diamonds, the
+    // interlaced border of Islamic geometry. Its depth eases in, so the circle visibly bends.
+    final eased = Curves.easeInOutCubic.transform(fold);
+    final depth = radius * 0.075 * eased;
+    final lineColor = Color.lerp(track, color, eased)!;
+    final width = stroke * (1 - 0.6 * eased);
+    // A brighter stretch travels round the band so the wait reads as progress.
+    final glint = SweepGradient(
+      colors: [
+        lineColor.withValues(alpha: lineColor.a * 0.35),
+        lineColor.withValues(alpha: lineColor.a * 0.35),
+        lineColor,
+        Color.lerp(lineColor, Colors.white, 0.35)!,
+        lineColor.withValues(alpha: lineColor.a * 0.35),
+      ],
+      stops: const [0, 0.55, 0.85, 0.97, 1],
+      transform: GradientRotation(-math.pi / 2 + spinPhase * 2 * math.pi),
+    ).createShader(Rect.fromCircle(center: c, radius: radius));
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeJoin = StrokeJoin.round
+      ..shader = glint;
+    // The band creeps round by one diamond per turn; the strands stay half a period apart so
+    // every diamond stays closed.
+    final shift = spinPhase;
+    canvas.saveLayer(Rect.fromCircle(center: c, radius: radius + stroke), Paint()..color = Color.fromRGBO(0, 0, 0, alpha));
+    canvas.drawPath(_zigzag(c, radius, depth, shift, false), paint);
+    canvas.drawPath(_zigzag(c, radius, depth, shift, true), paint);
+    canvas.restore();
   }
 
   @override
