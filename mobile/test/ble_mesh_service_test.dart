@@ -1,6 +1,11 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:fajr_mobile/app/checkin_engine.dart';
 import 'package:fajr_mobile/core/ble/mosque_mesh_service.dart';
 import 'package:fajr_mobile/core/crypto/ble_token_service.dart';
+import 'package:fajr_mobile/core/mesh/mesh_pack_vault.dart';
 import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,10 +59,16 @@ class _FakeBlePlatform implements BleMeshPlatform {
     return turnOnSucceeds;
   }
 
+  String? lastBeaconUuid;
+  Uint8List? served;
+  Map<String, Uint8List> packsByDevice = {};
+  List<String> fetchedFrom = [];
+
   @override
-  Future<bool> startAdvertising(String serviceUuid) async {
+  Future<bool> startAdvertising(String serviceUuid, {String? beaconUuid}) async {
     log.add('startAdvertising');
     lastAdvertisedUuid = serviceUuid;
+    lastBeaconUuid = beaconUuid;
     return advertiseSucceeds;
   }
 
@@ -70,13 +81,35 @@ class _FakeBlePlatform implements BleMeshPlatform {
   @override
   Future<void> scanAdvertisements({
     required Duration timeout,
-    required void Function(String uuid, int rssi) onAdvertisement,
+    required void Function(String uuid, int rssi, String deviceId) onAdvertisement,
   }) async {
     log.add('scanAdvertisements');
-    for (final (uuid, rssi) in advertisements) {
-      onAdvertisement(uuid, rssi);
+    for (final (i, (uuid, rssi)) in advertisements.indexed) {
+      onAdvertisement(uuid, rssi, 'device-$i');
     }
     if (throwOnScan) throw StateError('scan failed');
+  }
+
+  @override
+  Future<bool> startPackServer(Uint8List payload) async {
+    log.add('startPackServer');
+    served = payload;
+    return true;
+  }
+
+  @override
+  Future<void> stopPackServer() async {
+    log.add('stopPackServer');
+    served = null;
+  }
+
+  @override
+  Future<Uint8List?> fetchPack(String deviceId) async {
+    fetchedFrom.add(deviceId);
+    final pack = packsByDevice[deviceId];
+    if (pack == null) return null;
+    // Goes through the same chunking as the GATT exchange.
+    return MeshPackChunks.read((i) async => MeshPackChunks.chunk(pack, i));
   }
 }
 
@@ -252,6 +285,130 @@ void main() {
       expect(outcome, ProbeOutcome.bluetoothOff);
       expect(log, isNot(contains('ensureLocationPermission')));
       expect(log, isNot(contains('scanAdvertisements')));
+    });
+  });
+
+  group('mosque pack relay', () {
+    // Sealed by backend/app/Services/MeshPackService.php: "new" is newer than "old".
+    final fixture = (jsonDecode(File('test/fixtures/mesh_pack.json').readAsStringSync()) as Map).cast<String, dynamic>();
+    Uint8List bytesOf(String name) => Uint8List.fromList(utf8.encode(jsonEncode(fixture[name])));
+
+    Future<MeshPackVault> vaultHolding(String name, {String? key}) async {
+      final vault = MeshPackVault(storage: MemoryMeshVaultStorage());
+      await vault.saveFromServer({
+        'key': key ?? fixture['key'],
+        'server_public_key': fixture['server_public_key'],
+        'sealed': fixture[name],
+      });
+      return vault;
+    }
+
+    const nowMs = 1765340000000;
+    const slot = nowMs ~/ 1000 ~/ BleTokenService.bleSlotSeconds;
+
+    test('opens a newer pack the server sealed, and nothing else', () async {
+      final vault = await vaultHolding('old');
+
+      final content = await vault.openRelayed(bytesOf('new'));
+      expect(content, isNotNull);
+      expect((content!['fajr_schedule_30d'] as List).single['is_test'], isTrue);
+      expect((content['mosque_roster'] as List).single['short_code'], isNull);
+
+      expect(await vault.openRelayed(bytesOf('old')), isNull, reason: 'not newer');
+      expect(await vault.openRelayed(bytesOf('other_mosque')), isNull, reason: 'another mosque');
+
+      final edited = (fixture['new'] as Map).cast<String, dynamic>();
+      final ct = base64Decode(edited['ct'] as String)..[3] ^= 1;
+      final forged = Uint8List.fromList(utf8.encode(jsonEncode({...edited, 'ct': base64Encode(ct)})));
+      expect(await vault.openRelayed(forged), isNull, reason: 'edited bytes');
+
+      final relabelled = Uint8List.fromList(utf8.encode(jsonEncode({...edited, 'issued_at_ms': (edited['issued_at_ms'] as int) + 1})));
+      expect(await vault.openRelayed(relabelled), isNull, reason: 'the version is signed');
+
+      final outsider = await vaultHolding('old', key: base64Encode(List.filled(32, 7)));
+      expect(await outsider.openRelayed(bytesOf('new')), isNull, reason: 'only members hold the key');
+    });
+
+    test('a beacon tells members of the same mosque which version is near', () async {
+      final holder = await vaultHolding('new');
+      final stale = await vaultHolding('old');
+      final beacon = (await holder.beaconUuid(slot: slot))!;
+      final newSec = (fixture['new']['issued_at_ms'] as int) ~/ 1000;
+
+      expect(beacon, startsWith(MeshPackVault.beaconPrefix));
+      expect(await stale.beaconIssuedSec(beacon, slot: slot + 1), newSec);
+      expect(await stale.isNewer(newSec), isTrue);
+      expect(await holder.isNewer(newSec), isFalse);
+      expect(await stale.beaconIssuedSec(beacon, slot: slot + 20), isNull, reason: 'stale slot');
+
+      final otherMosque = await vaultHolding('old', key: base64Encode(List.filled(32, 7)));
+      expect(await otherMosque.beaconIssuedSec(beacon, slot: slot), isNull);
+    });
+
+    test('a phone holding a pack serves it during the sweep and keeps serving after', () async {
+      final platform = _FakeBlePlatform();
+      final vault = await vaultHolding('new');
+      final mesh = MosqueMeshService(
+        _StubTokenService(),
+        platform: platform,
+        relay: MeshPackRelay(vault: vault, apply: (_) async => fail('nothing to apply')),
+      );
+
+      await mesh.runMutualMeshSweep(mosqueId: 7, userId: 1, currentUtcMs: nowMs);
+
+      expect(platform.log, containsAllInOrder(['startPackServer', 'startAdvertising', 'scanAdvertisements']));
+      expect(platform.lastBeaconUuid, await vault.beaconUuid(slot: slot));
+      expect(platform.served, bytesOf('new'));
+      expect(platform.log, isNot(contains('stopAdvertising')), reason: 'lingers for friends who come later');
+    });
+
+    test('a stale phone takes a newer pack from a friend during its sweep', () async {
+      final holder = await vaultHolding('new');
+      final stale = await vaultHolding('old');
+      final platform = _FakeBlePlatform(advertisements: [
+        ((await holder.beaconUuid(slot: slot))!, -60),
+        ('fa1a0001-0000-0011-0000-112233445566', -60),
+      ])
+        ..packsByDevice['device-0'] = bytesOf('new');
+      Map<String, dynamic>? applied;
+      final mesh = MosqueMeshService(
+        _StubTokenService(),
+        platform: platform,
+        relay: MeshPackRelay(vault: stale, apply: (c) async => applied = c),
+      );
+
+      final sightings = await mesh.runMutualMeshSweep(mosqueId: 7, userId: 1, currentUtcMs: nowMs);
+
+      expect(sightings, hasLength(1), reason: 'the beacon is not a presence sighting');
+      expect(await mesh.lastRelay, isTrue);
+      expect(platform.fetchedFrom, ['device-0']);
+      expect((applied!['fajr_schedule_30d'] as List).single['is_test'], isTrue);
+      expect((await stale.current())!.issuedAtMs, fixture['new']['issued_at_ms']);
+    });
+
+    test('a forged pack is never applied', () async {
+      final holder = await vaultHolding('new');
+      final stale = await vaultHolding('old');
+      final forged = (fixture['new'] as Map).cast<String, dynamic>();
+      final sig = base64Decode(forged['sig'] as String)..[0] ^= 1;
+      final platform = _FakeBlePlatform(advertisements: [((await holder.beaconUuid(slot: slot))!, -60)])
+        ..packsByDevice['device-0'] = Uint8List.fromList(utf8.encode(jsonEncode({...forged, 'sig': base64Encode(sig)})));
+      final mesh = MosqueMeshService(
+        _StubTokenService(),
+        platform: platform,
+        relay: MeshPackRelay(vault: stale, apply: (_) async => fail('forged pack applied')),
+      );
+
+      await mesh.runMutualMeshSweep(mosqueId: 7, userId: 1, currentUtcMs: nowMs);
+
+      expect(await mesh.lastRelay, isFalse);
+      expect((await stale.current())!.issuedAtMs, fixture['old']['issued_at_ms']);
+    });
+
+    test('chunks reassemble and refuse a reordered stream', () async {
+      final payload = Uint8List.fromList(List.generate(1234, (i) => i % 251));
+      expect(await MeshPackChunks.read((i) async => MeshPackChunks.chunk(payload, i)), payload);
+      expect(await MeshPackChunks.read((i) async => MeshPackChunks.chunk(payload, i == 1 ? 2 : i)), isNull);
     });
   });
 }

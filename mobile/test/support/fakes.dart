@@ -7,6 +7,8 @@ import 'package:fajr_mobile/core/passkey/passkey_service.dart';
 import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
 import 'package:fajr_mobile/features/face/face_scan_screen.dart';
+import 'package:fajr_mobile/features/home/dawn_dial.dart';
+import 'package:flutter/material.dart';
 
 const demoSession = UserSession(
   token: 't',
@@ -370,8 +372,43 @@ AppServices fakeServices({
       if (c != null && validator != null && await validator(c) != null) return null;
       return c;
     },
-    openPeerQr: (context, session) async => const CapturedBleSighting(ephemeralUuid: 'fa1a', rssi: -50, timeSlot: 1, observedAtUtcMs: 1),
+    faceRing: (context, request) => FakeFaceRing(request: request, onScan: onScan),
+    peerQrRing: (context, {required session, required showMine, required onScanned}) => Center(
+      child: showMine
+          ? const Text('رمزي')
+          : TextButton(
+              onPressed: () => onScanned(const CapturedBleSighting(ephemeralUuid: 'fa1a', rssi: -50, timeSlot: 1, observedAtUtcMs: 1)),
+              child: const Text('محاكاة مسح الرمز'),
+            ),
+    ),
   );
   if (session != null) s.session.set(session);
   return s;
+}
+
+
+/// Stands in for the camera inside the Today circle: one tap is one finished face scan.
+class FakeFaceRing extends StatelessWidget {
+  final FaceRingRequest request;
+  final FaceCapture? Function(FaceScanMode mode)? onScan;
+  const FakeFaceRing({super.key, required this.request, this.onScan});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: TextButton(
+        onPressed: () async {
+          final c = onScan != null ? onScan!(request.mode) : demoFace();
+          if (c == null) return;
+          final problem = await request.validator?.call(c);
+          if (problem != null) {
+            request.onStatus(FaceRingStatus(steps: const [], text: problem, problem: true));
+            return;
+          }
+          request.onCaptured(c);
+        },
+        child: const Text('تأكيد بالوجه'),
+      ),
+    );
+  }
 }

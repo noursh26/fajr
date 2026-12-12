@@ -4,7 +4,9 @@ import '../core/api/fajr_backend.dart';
 import '../core/api/models.dart';
 import '../core/ble/mosque_mesh_service.dart';
 import '../core/passkey/passkey_service.dart';
+import '../features/face/face_ring_camera.dart';
 import '../features/face/face_scan_screen.dart';
+import '../features/home/dawn_dial.dart';
 import 'checkin_engine.dart';
 
 typedef FaceScanner = Future<FaceCapture?> Function(
@@ -14,7 +16,28 @@ typedef FaceScanner = Future<FaceCapture?> Function(
   FaceCaptureValidator? validator,
 });
 
-typedef PeerQrOpener = Future<CapturedBleSighting?> Function(BuildContext context, UserSession session);
+/// A face scan that lives inside the Today circle (camera clipped to the circle). The circle's
+/// ring is drawn by the Today screen; the scan reports its progress through [onStatus].
+class FaceRingRequest {
+  final FaceScanMode mode;
+  final FaceCaptureValidator? validator;
+  final void Function(FaceCapture capture) onCaptured;
+  final void Function(FaceRingStatus status) onStatus;
+
+  const FaceRingRequest({required this.mode, required this.onCaptured, required this.onStatus, this.validator});
+}
+
+typedef FaceRingBuilder = Widget Function(BuildContext context, FaceRingRequest request);
+
+/// The peer QR inside the Today circle: scanning a friend's rotating code, or showing mine.
+typedef PeerQrRingBuilder = Widget Function(
+  BuildContext context, {
+  required UserSession session,
+  required bool showMine,
+  required void Function(CapturedBleSighting sighting) onScanned,
+});
+
+Widget _cameraFaceRing(BuildContext context, FaceRingRequest request) => FaceRingCamera(request: request);
 
 /// Signed-in state shared by the whole app.
 class SessionController extends ChangeNotifier {
@@ -33,7 +56,8 @@ class AppServices {
   final CheckinEngine checkin;
   final PasskeyCoordinator passkeys;
   final FaceScanner scanFace;
-  final PeerQrOpener openPeerQr;
+  final FaceRingBuilder faceRing;
+  final PeerQrRingBuilder peerQrRing;
   final SessionController session;
 
   AppServices({
@@ -41,9 +65,11 @@ class AppServices {
     required this.checkin,
     required this.passkeys,
     required this.scanFace,
-    required this.openPeerQr,
+    required this.peerQrRing,
+    FaceRingBuilder? faceRing,
     SessionController? session,
-  }) : session = session ?? SessionController();
+  })  : faceRing = faceRing ?? _cameraFaceRing,
+        session = session ?? SessionController();
 }
 
 class AppScope extends InheritedWidget {

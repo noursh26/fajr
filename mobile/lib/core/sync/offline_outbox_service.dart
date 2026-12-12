@@ -138,6 +138,8 @@ class OfflineOutboxService {
         return 'تم التسجيل خارج نافذة صلاة الفجر المسموحة.';
       case 'outside_mosque_geofence':
         return 'موقعك لم يكن داخل نطاق المسجد وقت التسجيل.';
+      case 'gps_fix_missing':
+        return 'لم يتوفر موقعك (GPS) وقت التسجيل — اقترب من باب المسجد وأعد المحاولة.';
       case 'mock_location_detected':
         return 'تم رصد تطبيق موقع وهمي على الجهاز.';
       case 'offline_clock_tampering':
@@ -269,6 +271,29 @@ class OfflineOutboxService {
           'id': s.id,
           'name': s.name,
           'short_code': s.shortCode,
+          'age_group': s.ageGroup,
+          'has_phone': s.hasPhone ? 1 : 0,
+          'has_biometric': s.hasBiometric ? 1 : 0,
+        });
+      }
+    });
+  }
+
+  /// Replaces the roster with one a friend's phone relayed. A relayed roster carries no
+  /// member codes, so codes this phone already holds (supervisors only) are kept.
+  Future<void> mergeRelayedRoster(List<OfflineRosterStudent> students) async {
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      final codes = <int, String?>{
+        for (final r in await txn.query('mosque_roster', columns: ['id', 'short_code']))
+          (r['id'] as num).toInt(): r['short_code'] as String?,
+      };
+      await txn.delete('mosque_roster');
+      for (final s in students) {
+        await txn.insert('mosque_roster', {
+          'id': s.id,
+          'name': s.name,
+          'short_code': s.shortCode ?? codes[s.id],
           'age_group': s.ageGroup,
           'has_phone': s.hasPhone ? 1 : 0,
           'has_biometric': s.hasBiometric ? 1 : 0,

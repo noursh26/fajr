@@ -1,4 +1,3 @@
-import 'package:flutter/widgets.dart';
 import 'package:fajr_mobile/design/visuals.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,13 +18,13 @@ void main() {
     // The friend without an enrolled face cannot be picked.
     await tester.tap(find.text('حمزة ماهر'));
     await settle(tester);
-    expect(find.text('مسح الوجه'), findsNothing);
+    expect(find.text('تأكيد بالوجه'), findsNothing);
 
-    // The enrolled friend: face scan only, no PIN pad.
+    // The enrolled friend: their face is scanned inside the circle — no PIN pad.
     await tester.tap(find.text('عبدالله سامي'));
     await settle(tester);
     expect(find.byType(PinPad), findsNothing);
-    await tester.tap(find.text('مسح الوجه'));
+    await tester.tap(find.text('تأكيد بالوجه'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(engine.calls, contains('assist:21:face'));
@@ -43,7 +42,7 @@ void main() {
     await openAssist(tester);
     await tester.tap(find.text('عبدالله سامي'));
     await settle(tester);
-    await tester.tap(find.text('مسح الوجه'));
+    await tester.tap(find.text('تأكيد بالوجه'));
     await settle(tester);
     expect(engine.calls.where((c) => c.startsWith('assist:')), isEmpty);
     expect(find.text('هذا ليس وجه عبدالله سامي — لم يُسجَّل شيء'), findsOneWidget);
@@ -70,7 +69,7 @@ void main() {
     await settle(tester);
     await tester.tap(find.text('حمزة ماهر'));
     await settle(tester);
-    await tester.tap(find.text('مسح الوجه'));
+    await tester.tap(find.text('تأكيد بالوجه'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(engine.calls, contains('assist:22:face'));
@@ -81,9 +80,6 @@ void main() {
 }
 
 Future<void> openAssist(WidgetTester tester) async {
-  await tester.ensureVisible(find.text('سجّل لصديق'));
-  await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
-  await settle(tester);
   await tester.tap(find.text('سجّل لصديق'));
   await settle(tester);
 }

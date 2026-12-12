@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../app/app_scope.dart';
@@ -5,6 +7,7 @@ import '../../core/api/models.dart';
 import '../../design/components.dart';
 import '../../design/motion.dart';
 import '../../design/tokens.dart';
+import '../home/dawn_dial.dart';
 
 /// "My points": the total, what tomorrow is worth (points grow with the streak),
 /// the next milestone bonus, the mosque's rules in plain words, and the history.
@@ -61,15 +64,15 @@ class _PointsScreenState extends State<PointsScreen> {
                 if (d == null && _error != null)
                   EmptyState(icon: Icons.wifi_off_rounded, title: 'تعذّر تحميل النقاط', message: _error!, actionLabel: 'إعادة المحاولة', onAction: _load),
                 if (d != null) ...[
-                  FadeSlideIn(child: _TotalCard(d: d)),
-                  const SizedBox(height: Gap.md),
-                  FadeSlideIn(index: 1, child: _TomorrowCard(d: d)),
+                  _PointsHero(d: d),
+                  const SizedBox(height: Gap.lg),
+                  FadeSlideIn(index: 4, child: _TomorrowCard(d: d)),
                   const SizedBox(height: Gap.lg),
                   if (d.rules.isNotEmpty) ...[
-                    FadeSlideIn(index: 2, child: Text('كيف أكسب النقاط؟', style: t.headlineSmall)),
+                    FadeSlideIn(index: 5, child: Text('كيف أكسب النقاط؟', style: t.headlineSmall)),
                     const SizedBox(height: Gap.sm),
                     FadeSlideIn(
-                      index: 3,
+                      index: 6,
                       child: GroupedSection(children: [
                         for (final r in d.rules)
                           GroupedRow(icon: _ruleIcon(r.kind), iconColor: _ruleColor(p, r.kind), title: r.name, subtitle: r.description, showChevron: false),
@@ -77,13 +80,13 @@ class _PointsScreenState extends State<PointsScreen> {
                     ),
                     const SizedBox(height: Gap.lg),
                   ],
-                  FadeSlideIn(index: 4, child: Text('السجل', style: t.headlineSmall)),
+                  FadeSlideIn(index: 7, child: Text('السجل', style: t.headlineSmall)),
                   const SizedBox(height: Gap.sm),
                   if (d.timeline.isEmpty)
                     const EmptyState(icon: Icons.history_rounded, title: 'لا يوجد سجل بعد', message: 'أول فجر تحضره سيظهر هنا مع نقاطه.')
                   else
                     for (var i = 0; i < d.timeline.length; i++)
-                      FadeSlideIn(index: 5 + i, child: Padding(padding: const EdgeInsets.only(bottom: Gap.xs), child: _EntryTile(e: d.timeline[i]))),
+                      FadeSlideIn(index: 8 + math.min(i, 8), child: Padding(padding: const EdgeInsets.only(bottom: Gap.xs), child: _EntryTile(e: d.timeline[i]))),
                 ],
               ]),
             ),
@@ -94,7 +97,17 @@ class _PointsScreenState extends State<PointsScreen> {
   }
 
   List<Widget> _skeleton(FajrPalette p) => [
-        for (final h in [180.0, 120.0, 64.0, 64.0])
+        Center(
+          child: _Pulse(
+            child: Container(
+              width: 220,
+              height: 220,
+              decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: p.surface, width: 8)),
+            ),
+          ),
+        ),
+        const SizedBox(height: Gap.lg),
+        for (final h in [88.0, 120.0, 64.0])
           Padding(
             padding: const EdgeInsets.only(bottom: Gap.md),
             child: _Pulse(child: Container(height: h, decoration: ShapeDecoration(color: p.surface, shape: continuous(Radii.card)))),
@@ -117,39 +130,170 @@ class _PointsScreenState extends State<PointsScreen> {
       };
 }
 
-class _TotalCard extends StatelessWidget {
+/// The same ring as the Today screen: it fills toward the next streak bonus, with the
+/// total counting up in its middle. Under it, three numbers and the last two weeks.
+class _PointsHero extends StatelessWidget {
   final PointsSummary d;
-  const _TotalCard({required this.d});
+  const _PointsHero({required this.d});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = FajrPalette.of(context);
+    final t = Theme.of(context).textTheme;
+    final m = d.nextMilestone;
+    final progress = m == null ? 1.0 : (m.at == 0 ? 0.0 : ((m.at - m.left) / m.at).clamp(0.0, 1.0));
+    return LayoutBuilder(builder: (context, c) {
+      final size = math.min(c.maxWidth * 0.66, 248.0);
+      return Column(children: [
+        FadeSlideIn(
+          child: DawnDial(
+            size: size,
+            ring: DialRing.timer,
+            value: progress,
+            color: p.accent,
+            child: Center(
+              child: FittedBox(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text('مجموع نقاطك', style: t.titleSmall?.copyWith(color: p.secondaryLabel)),
+                  AnimatedNumber(
+                    value: d.totalPoints,
+                    duration: const Duration(milliseconds: 1400),
+                    style: t.displaySmall?.copyWith(
+                      fontSize: 56,
+                      height: 1.1,
+                      color: p.accentText,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  Text('نقطة', style: t.titleMedium),
+                ]),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: Gap.sm),
+        FadeSlideIn(
+          index: 1,
+          child: m == null
+              ? Text('سلسلتك ${d.currentStreak} يوم', style: t.bodyMedium)
+              : Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(
+                    child: Text(
+                      m.left == 1 ? 'يوم واحد لمكافأة ${m.at} يوماً' : '${m.left} أيام لمكافأة ${m.at} يوماً',
+                      style: t.bodyMedium,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: Gap.xs),
+                  Text('+${m.points}', style: t.titleSmall?.copyWith(color: p.success)),
+                ]),
+        ),
+        const SizedBox(height: Gap.lg),
+        FadeSlideIn(
+          index: 2,
+          child: Row(children: [
+            Expanded(child: _Stat(icon: Icons.mosque_rounded, color: p.accentText, value: d.checkinPoints, label: 'نقاط الحضور')),
+            const SizedBox(width: Gap.xs),
+            Expanded(child: _Stat(icon: Icons.local_fire_department_rounded, color: p.info, value: d.longestStreak, label: 'أطول سلسلة')),
+            const SizedBox(width: Gap.xs),
+            Expanded(child: _Stat(icon: Icons.calendar_month_rounded, color: p.success, value: d.approvedDays, label: 'يوم حضور')),
+          ]),
+        ),
+        if (d.adjustmentPoints != 0) ...[
+          const SizedBox(height: Gap.xs),
+          FadeSlideIn(
+            index: 2,
+            child: StatusPill(
+              label: '${d.adjustmentPoints > 0 ? 'مكافآت' : 'خصومات'} ${d.adjustmentPoints.abs()}',
+              color: d.adjustmentPoints > 0 ? p.success : p.danger,
+              icon: d.adjustmentPoints > 0 ? Icons.card_giftcard_rounded : Icons.remove_circle_rounded,
+            ),
+          ),
+        ],
+        const SizedBox(height: Gap.md),
+        FadeSlideIn(index: 3, child: _LastDays(timeline: d.timeline)),
+      ]);
+    });
+  }
+}
+
+class _Stat extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final int value;
+  final String label;
+  const _Stat({required this.icon, required this.color, required this.value, required this.label});
 
   @override
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final t = Theme.of(context).textTheme;
     return FajrCard(
+      radius: Radii.tile,
+      padding: const EdgeInsets.symmetric(horizontal: Gap.xs, vertical: Gap.sm),
+      child: Column(children: [
+        Icon(icon, size: 20, color: color),
+        const SizedBox(height: 2),
+        AnimatedNumber(value: value, duration: const Duration(milliseconds: 1100), style: t.titleLarge?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+        Text(label, style: t.bodySmall?.copyWith(color: p.secondaryLabel), maxLines: 1, overflow: TextOverflow.ellipsis),
+      ]),
+    );
+  }
+}
+
+/// The last fourteen days as dots, oldest on the right (reading order), each one lit
+/// where an approved check-in earned points. They light up one after another.
+class _LastDays extends StatelessWidget {
+  final List<PointsEntry> timeline;
+  const _LastDays({required this.timeline});
+
+  static const days = 14;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = FajrPalette.of(context);
+    final t = Theme.of(context).textTheme;
+    final attended = {
+      for (final e in timeline)
+        if (e.type == 'checkin' && e.points > 0) e.date,
+    };
+    final today = DateTime.now();
+    String key(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final lit = [
+      for (var i = days - 1; i >= 0; i--) attended.contains(key(DateTime(today.year, today.month, today.day - i))),
+    ];
+    final count = lit.where((x) => x).length;
+    return FajrCard(
+      radius: Radii.tile,
+      padding: const EdgeInsets.all(Gap.md),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('مجموع نقاطك', style: t.titleSmall?.copyWith(color: p.secondaryLabel)),
-        const SizedBox(height: 4),
-        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          AnimatedNumber(
-            value: d.totalPoints,
-            duration: const Duration(milliseconds: 1200),
-            style: t.displaySmall?.copyWith(fontSize: 52, height: 1.1, color: p.accentText, fontFeatures: const [FontFeature.tabularFigures()]),
-          ),
-          const SizedBox(width: Gap.xs),
-          Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('نقطة', style: t.titleMedium)),
+        Row(children: [
+          Expanded(child: Text('آخر أسبوعين', style: t.titleSmall)),
+          Text('$count من $days', style: t.labelMedium?.copyWith(color: p.secondaryLabel)),
         ]),
-        const SizedBox(height: Gap.md),
-        Wrap(spacing: Gap.xs, runSpacing: Gap.xs, children: [
-          StatusPill(label: 'الحضور ${d.checkinPoints}', color: p.accentText, icon: Icons.mosque_rounded),
-          if (d.adjustmentPoints != 0)
-            StatusPill(
-              label: '${d.adjustmentPoints > 0 ? 'مكافآت' : 'خصومات'} ${d.adjustmentPoints.abs()}',
-              color: d.adjustmentPoints > 0 ? p.success : p.danger,
-              icon: d.adjustmentPoints > 0 ? Icons.card_giftcard_rounded : Icons.remove_circle_rounded,
-            ),
-          StatusPill(label: 'أطول سلسلة ${d.longestStreak}', color: p.info, icon: Icons.local_fire_department_rounded),
-          StatusPill(label: '${d.approvedDays} يوم', color: p.secondaryLabel, icon: Icons.calendar_month_rounded),
-        ]),
+        const SizedBox(height: Gap.sm),
+        LayoutBuilder(builder: (context, c) {
+          final dot = math.min(22.0, (c.maxWidth - (days - 1) * 4) / days);
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (var i = 0; i < days; i++)
+                PopIn(
+                  delay: Duration(milliseconds: 40 * i),
+                  child: Container(
+                    width: dot,
+                    height: dot,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: lit[i] ? p.accent : p.label.withValues(alpha: 0.08),
+                      border: i == days - 1 ? Border.all(color: p.accentText, width: 1.5) : null,
+                    ),
+                    child: lit[i] ? Icon(Icons.check_rounded, size: dot * 0.62, color: p.onAccent) : null,
+                  ),
+                ),
+            ],
+          );
+        }),
       ]),
     );
   }
@@ -163,8 +307,6 @@ class _TomorrowCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final t = Theme.of(context).textTheme;
-    final m = d.nextMilestone;
-    final milestoneProgress = m == null || m.at == 0 ? 0.0 : ((m.at - m.left) / m.at).clamp(0.0, 1.0);
     return FajrCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -192,25 +334,6 @@ class _TomorrowCard extends StatelessWidget {
             ),
           ),
         ]),
-        if (m != null) ...[
-          const SizedBox(height: Gap.md),
-          Row(children: [
-            Expanded(child: Text('مكافأة ${m.at} يوماً متتالية', style: t.titleSmall)),
-            Text('+${m.points}', style: t.titleSmall?.copyWith(color: p.success)),
-          ]),
-          const SizedBox(height: Gap.xs),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: milestoneProgress),
-              duration: Motion.of(context, const Duration(milliseconds: 900)),
-              curve: Motion.enter,
-              builder: (_, v, __) => LinearProgressIndicator(value: v, minHeight: 10, backgroundColor: p.surfaceRaised, color: p.success),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(m.left == 1 ? 'تبقّى يوم واحد!' : 'تبقّى ${m.left} أيام', style: t.bodySmall),
-        ],
         if (d.hint != null && d.hint!.isNotEmpty) ...[
           const SizedBox(height: Gap.md),
           Row(children: [

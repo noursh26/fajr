@@ -1,0 +1,28 @@
+{
+    "key": "xvl9G+ANEXc7ke07Cs+1He5Bgidi1p8rBe+6Mo2nNPM=",
+    "server_public_key": "tWwYuikhnbS1sjP5GNuJIwIfYdUp+ogpf2wQpzpOrNU=",
+    "old": {
+        "v": 1,
+        "mosque_id": 7,
+        "issued_at_ms": 1797095390727,
+        "nonce": "k4sWynwLsDH5RxET",
+        "ct": "ZK6RX2xqMDzZ5RLOTVtGaTUKF3ReIquXWJW3inNKMQs83xTG5Mka6WwDc27UhMGrQ6oOYVEsItZKl2tTyj+kSE\/xra9n1oyvl2az6d1fC7VSaFh88BzEMtKXEKSiiuqFAJp9fnCeGuKuzuqF7QpylBsRpQ7Xl8KPJuPC9m4qYdp93HGbhwIfqSOBpAgc+mRqk+yCokdBvqy1O+YqSA==",
+        "sig": "JetCHyBD\/\/BLuKf2sY91CLsTL0yBfNxrWCoKiuNh+vjnuo4MU5Dc48zs7Krlu8Tp2QLXC7wNhXFTHOAJPBk0DA=="
+    },
+    "new": {
+        "v": 1,
+        "mosque_id": 7,
+        "issued_at_ms": 1797095392728,
+        "nonce": "Rf2Vna9hJFBQnrs3",
+        "ct": "H5UQSTWvCPeHwfDSDrn2yJLJl3Bp+8i8iJNafc\/dhzPdzCdamUcBhkTElDj3pG0Jptprz5IbpEU0Vzy46lBaZagQwLY21796wBOr+Fo+92s4I+RFO9VSPp1FNo\/m0lNUzcyl3yDRA9egEU+lsdoHsMfW1bhjAiPm+c3Wk+Z4lFmfQdXBjs7vsGcr\/iJUpe0X69ZvkO4sqoOORf16hWBaiMMevt9QrRwG2Yyq5\/9QLuRKYDyeIkyLXaZD7nHZtqE9mF6k1sedt+Aruvs4acR4wobm4cQkSiP7UppDi73SaF6Dbw==",
+        "sig": "N7ZoCRcNr\/nSFxTt+kp4CzYiPdYTzg3nQ4EyA5Kljo86Qy7E8CY2GPlDPICEv5w6cRLNSAOCIFLljW+M1nlxAg=="
+    },
+    "other_mosque": {
+        "v": 1,
+        "mosque_id": 8,
+        "issued_at_ms": 1797095392728,
+        "nonce": "Zk1uzWPe7FOy2zEP",
+        "ct": "yf2p2PVJEJC4JrIiFHM26s+TmE721CwMAQaYgKSHAi42d6kKUNBEkxgHig==",
+        "sig": "xsw+OKL\/6VEV\/Pk8daYkgJtHuqeMaHR8uo9DCSk6d+wkLTzkhtj47JSjE3veEyCW3ZEvDU2y+T4+\/lyF\/UP+BA=="
+    }
+}

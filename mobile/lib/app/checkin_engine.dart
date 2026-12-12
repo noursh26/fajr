@@ -110,6 +110,10 @@ class DeviceCheckinEngine implements CheckinEngine {
   final OfflineOutboxService outbox;
 
   DoorGpsLock? _gps;
+
+  /// A location fix still being taken in the background: the Bluetooth sweep is short, but
+  /// indoors a satellite fix can take longer, so it keeps going while the face is scanned.
+  Future<DoorGpsLock?>? _pendingGps;
   List<CapturedBleSighting> _sightings = const [];
   bool _usedQr = false;
   bool _usedGpsOnly = false;
@@ -185,14 +189,29 @@ class DeviceCheckinEngine implements CheckinEngine {
     await clock.ensureLocationPermission();
 
     final now = await clock.currentMonotonicUtcMs();
-    final gpsFuture = clock.captureDoorGpsPreLock().catchError((_) => null);
-    final bleFuture = mesh
+    _gps = null;
+    final gpsFuture = clock
+        .captureDoorGpsPreLock(timeout: const Duration(seconds: 20))
+        .then<DoorGpsLock?>((g) => freshFix(g))
+        .catchError((_) => null);
+    _pendingGps = gpsFuture;
+    gpsFuture.then((g) {
+      if (identical(_pendingGps, gpsFuture) && g != null) _gps = g;
+    });
+    _sightings = await mesh
         .runMutualMeshSweep(mosqueId: mosqueId, userId: userId, currentUtcMs: now)
         .catchError((_) => <CapturedBleSighting>[]);
-
-    _gps = await gpsFuture;
-    _sightings = await bleFuture;
     return _sightings.isEmpty ? ProbeOutcome.nobody : ProbeOutcome.nearby;
+  }
+
+  /// A fix is only evidence when it was taken now. A cached "last known" position may come
+  /// from home or from yesterday: the server would read it as "outside the mosque" (or its
+  /// old timestamp as clock tampering), so it is dropped instead of being sent.
+  static DoorGpsLock? freshFix(DoorGpsLock? g) {
+    if (g == null) return null;
+    if (g.latitude == 0 && g.longitude == 0) return null;
+    if ((g.gpsSatelliteUtcMs - g.monotonicUtcMs).abs() > 120000) return null;
+    return g;
   }
 
   @override
@@ -206,11 +225,9 @@ class DeviceCheckinEngine implements CheckinEngine {
   Future<bool> prepareGpsOnly() async {
     if (!await clock.ensureLocationPermission()) return false;
     // Indoors before dawn a satellite fix can take a while: wait longer than the BLE path.
-    final gps = await clock.captureDoorGpsPreLock(timeout: const Duration(seconds: 15)).catchError((_) => null);
+    final gps = freshFix(await clock.captureDoorGpsPreLock(timeout: const Duration(seconds: 15)).catchError((_) => null));
     if (gps == null) return false;
-    // A stale "last known" position carries an old timestamp that the server reads as clock
-    // tampering (rejection + trust penalty). Only a fresh fix may be sent on its own.
-    if ((gps.gpsSatelliteUtcMs - gps.monotonicUtcMs).abs() > 120000) return false;
+    _pendingGps = null;
     _gps = gps;
     _usedGpsOnly = true;
     return true;
@@ -221,7 +238,12 @@ class DeviceCheckinEngine implements CheckinEngine {
     _activeUserId = userId;
     final now = await clock.currentMonotonicUtcMs();
     final day = await _dayKey();
-    final gps = _gps;
+    // Give a fix still being taken a few more seconds; without one, no location is sent at all.
+    var gps = _gps;
+    if (gps == null && _pendingGps != null) {
+      gps = await _pendingGps!.timeout(const Duration(seconds: 5), onTimeout: () => null);
+    }
+    gps = freshFix(gps);
     final key = 'self_${userId}_$day';
     // Persist local pending state BEFORE enqueueing so an immediate online flush can
     // promote it to approved/pendingApproval/rejected without getting overwritten.
@@ -246,8 +268,8 @@ class DeviceCheckinEngine implements CheckinEngine {
               : (_usedGpsOnly && _sightings.isEmpty)
                   ? 'gps_only'
                   : 'ble_mesh',
-          'gps_lat': gps?.latitude ?? 0.0,
-          'gps_lng': gps?.longitude ?? 0.0,
+          'gps_lat': gps?.latitude,
+          'gps_lng': gps?.longitude,
           'gps_utc_ms': gps?.gpsSatelliteUtcMs ?? now,
           'monotonic_utc_ms': gps?.monotonicUtcMs ?? now,
           'is_mock_location': gps?.isMockLocation ?? false,

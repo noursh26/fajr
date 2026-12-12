@@ -9,11 +9,12 @@ import 'app/app_scope.dart';
 import 'app/checkin_engine.dart';
 import 'core/api/http_fajr_backend.dart';
 import 'core/ble/mosque_mesh_service.dart';
+import 'core/mesh/mesh_pack_vault.dart';
 import 'core/crypto/ble_token_service.dart';
 import 'core/passkey/passkey_service.dart';
 import 'core/sync/offline_outbox_service.dart';
 import 'core/time/offline_clock_service.dart';
-import 'features/checkin/peer_qr_scanner_screen.dart';
+import 'features/checkin/peer_qr_ring.dart';
 import 'features/face/face_scan_screen.dart';
 
 const _apiUrl = String.fromEnvironment('FAJR_API_URL', defaultValue: 'http://10.0.2.2:8000/api/v1');
@@ -59,18 +60,22 @@ void main() {
   final clock = OfflineClockService();
   final mesh = MosqueMeshService(crypto);
   final outbox = OfflineOutboxService(apiBaseUrl: _apiUrl, crypto: crypto);
-  final backend = HttpFajrBackend(apiBaseUrl: _apiUrl, crypto: crypto, clock: clock, outbox: outbox);
+  final meshVault = MeshPackVault();
+  final backend = HttpFajrBackend(apiBaseUrl: _apiUrl, crypto: crypto, clock: clock, outbox: outbox, meshVault: meshVault);
+  mesh.relay = MeshPackRelay(vault: meshVault, apply: backend.applyRelayedPack);
 
   final services = AppServices(
     backend: backend,
     checkin: DeviceCheckinEngine(crypto: crypto, clock: clock, mesh: mesh, outbox: outbox),
     passkeys: PasskeyCoordinator(backend: backend, vault: DevicePasskeyVault()),
     scanFace: (context, {required mode, required title, validator}) => scanFace(context, mode: mode, title: title, validator: validator),
-    openPeerQr: (context, session) => Navigator.of(context).push<CapturedBleSighting>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => PeerQrScannerScreen(crypto: crypto, clock: clock, mosqueId: session.mosqueId, userId: session.userId),
-      ),
+    peerQrRing: (context, {required session, required showMine, required onScanned}) => PeerQrRing(
+      crypto: crypto,
+      clock: clock,
+      mosqueId: session.mosqueId,
+      userId: session.userId,
+      showMine: showMine,
+      onScanned: onScanned,
     ),
   );
 
