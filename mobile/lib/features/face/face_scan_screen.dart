@@ -9,6 +9,7 @@ import '../../design/components.dart';
 import '../../design/motion.dart';
 import '../../design/tokens.dart';
 import '../../design/visuals.dart';
+import '../home/dawn_dial.dart';
 import 'face_capture_session.dart';
 
 export 'face_capture_session.dart' show FaceScanMode, FaceCaptureValidator;
@@ -136,7 +137,9 @@ class FaceScanView extends StatelessWidget {
     final step = challenge.currentStep;
     final issue = challenge.issue != FaceIssue.none;
     final ringColor = success ? p.success : (issue ? p.warning : p.accent);
-    final size = math.min(MediaQuery.sizeOf(context).width - 64, 320.0);
+    final dial = math.min(MediaQuery.sizeOf(context).width - 24, 360.0);
+    // The camera sits just inside the ring, exactly as in the Today circle.
+    final size = dial - 2 * DawnDial.insetOf(dial);
 
     final instruction = fatal ?? (rejection != null && !success ? rejection! : challenge.instruction);
 
@@ -165,20 +168,19 @@ class FaceScanView extends StatelessWidget {
                 Shake(
                   trigger: shake,
                   child: SizedBox(
-                    width: size + 56,
-                    height: size + 56,
+                    width: dial,
+                    height: dial,
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
-                        _BreathingRing(
-                          active: !success && fatal == null && !timeout,
-                          child: _SegmentRing(
-                            size: size + 36,
-                            segments: challenge.steps.length,
-                            progress: challenge.progress,
-                            color: ringColor,
-                            track: Colors.white.withValues(alpha: 0.12),
-                          ),
+                        // The same tick ring as the Today circle: one side per step,
+                        // each side filling as the user acts.
+                        DawnDial(
+                          size: dial,
+                          ring: DialRing.face,
+                          color: ringColor,
+                          face: FaceRingStatus.of(challenge, override: fatal ?? rejection),
+                          child: const SizedBox.expand(),
                         ),
                         ClipOval(
                           child: SizedBox(
@@ -196,7 +198,7 @@ class FaceScanView extends StatelessWidget {
                             _TurnArrows(
                               key: ValueKey(step),
                               towardsLeft: step == LivenessStep.turnLeft,
-                              radius: size / 2 + 8,
+                              radius: size / 2 - 30,
                               color: p.accent,
                             ),
                           if (step == LivenessStep.blink && !issue) const Positioned(top: 22, child: _BlinkCue()),
@@ -307,116 +309,6 @@ class _StepDots extends StatelessWidget {
   }
 }
 
-/// Ring split into one arc per challenge step; the active arc fills as the user acts.
-class _SegmentRing extends StatelessWidget {
-  final double size;
-  final int segments;
-  final double progress;
-  final Color color;
-  final Color track;
-
-  const _SegmentRing({required this.size, required this.segments, required this.progress, required this.color, required this.track});
-
-  @override
-  Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(end: progress),
-      duration: Motion.of(context, const Duration(milliseconds: 280)),
-      curve: Motion.move,
-      builder: (_, v, __) => TweenAnimationBuilder<Color?>(
-        tween: ColorTween(end: color),
-        duration: Motion.of(context, Motion.medium),
-        builder: (_, col, __) => CustomPaint(
-          size: Size.square(size),
-          painter: _SegmentRingPainter(segments: segments, progress: v, color: col ?? color, track: track),
-        ),
-      ),
-    );
-  }
-}
-
-class _SegmentRingPainter extends CustomPainter {
-  final int segments;
-  final double progress;
-  final Color color;
-  final Color track;
-
-  _SegmentRingPainter({required this.segments, required this.progress, required this.color, required this.track});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke = 8.0;
-    const gap = 0.12; // radians between arcs
-    final rect = Offset.zero & size;
-    final r = rect.deflate(stroke / 2);
-    final seg = 2 * math.pi / segments;
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round;
-    for (var i = 0; i < segments; i++) {
-      final start = -math.pi / 2 + i * seg + gap / 2;
-      final sweep = seg - gap;
-      canvas.drawArc(r, start, sweep, false, paint..color = track);
-      final fill = (progress * segments - i).clamp(0.0, 1.0);
-      if (fill > 0) canvas.drawArc(r, start, sweep * fill, false, paint..color = color);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SegmentRingPainter old) =>
-      old.progress != progress || old.color != color || old.segments != segments;
-}
-
-/// Subtle breathing scale while waiting for the user — tells them the camera is live.
-class _BreathingRing extends StatefulWidget {
-  final Widget child;
-  final bool active;
-  const _BreathingRing({required this.child, required this.active});
-
-  @override
-  State<_BreathingRing> createState() => _BreathingRingState();
-}
-
-class _BreathingRingState extends State<_BreathingRing> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(covariant _BreathingRing oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _sync();
-  }
-
-  void _sync() {
-    if (widget.active && !Motion.reduced(context)) {
-      if (!_c.isAnimating) _c.repeat(reverse: true);
-    } else {
-      _c.stop();
-      _c.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _c,
-        builder: (_, child) => Transform.scale(scale: 1 + 0.025 * Curves.easeInOut.transform(_c.value), child: child),
-        child: widget.child,
-      );
-}
-
-/// Three chevrons sweeping along the ring towards the side the user must turn.
 class _TurnArrows extends StatefulWidget {
   final bool towardsLeft;
   final double radius;

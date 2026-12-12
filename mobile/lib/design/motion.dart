@@ -156,7 +156,8 @@ class AnimatedNumber extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return TweenAnimationBuilder<double>(
-      tween: Tween(end: value.toDouble()),
+      // Counts up from zero when first shown, then rolls between values.
+      tween: Tween(begin: 0, end: value.toDouble()),
       duration: Motion.of(context, duration),
       curve: Motion.enter,
       builder: (context, v, _) => Text(
