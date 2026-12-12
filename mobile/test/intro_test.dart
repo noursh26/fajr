@@ -1,6 +1,5 @@
 import 'package:fajr_mobile/app/app.dart';
 import 'package:fajr_mobile/features/intro/fajr_intro.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
