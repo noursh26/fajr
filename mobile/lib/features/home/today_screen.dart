@@ -429,33 +429,54 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         height: math.min(media.size.width * 16 / 9, media.size.height * 0.9),
         child: _Backdrop(phase: phase, image: _sceneImage(phase)),
       ),
-      SafeArea(
-        bottom: false,
+      Positioned.fill(
         child: LayoutBuilder(builder: (context, c) {
-          final headerH = 44.0 * textScale;
-          final statusH = 58.0 * textScale;
+          final headerH = 48.0 * textScale;
+          final statusH = 64.0 * textScale;
           final actionsH = 52.0 * textScale;
           // Inside the shell the floating tab bar is already in the bottom padding (extendBody).
           final tabBar = math.max(media.padding.bottom + Gap.sm, Gap.lg);
-          final free = c.maxHeight - headerH - statusH - actionsH - tabBar - Gap.lg * 2;
-          final dial = math.max(180.0, math.min(math.min(c.maxWidth - Gap.screen * 2, 360.0), free));
-          return Padding(
-            padding: EdgeInsets.only(bottom: tabBar),
-            child: Column(children: [
-              SizedBox(height: headerH, child: _header(p, session, window)),
-              Expanded(
-                child: Center(
-                  child: ConfettiBurst(
-                    play: _celebrate,
-                    child: _dial(p, window, dial),
-                  ),
-                ),
-              ),
-              SizedBox(height: statusH, child: _statusLine(p, window)),
-              const SizedBox(height: Gap.xs),
-              SizedBox(height: actionsH, child: _actions(p)),
-            ]),
+          final top = media.padding.top;
+          // The circle sits exactly in the middle of the screen. It is as wide as the screen
+          // allows, and only shrinks if the header above or the text and buttons below
+          // would not fit around it.
+          final mid = c.maxHeight / 2;
+          final room = math.min(
+            mid - (top + headerH + Gap.md),
+            mid - (tabBar + actionsH + statusH + Gap.lg + Gap.sm),
           );
+          final dial = math.max(180.0, math.min(math.min(c.maxWidth - Gap.md * 2, 460.0), room * 2));
+          final below = mid + dial / 2;
+          return Stack(children: [
+            Positioned(top: top, left: 0, right: 0, height: headerH, child: _header(p, session, window)),
+            Positioned(
+              top: mid - dial / 2,
+              left: 0,
+              right: 0,
+              height: dial,
+              child: Center(
+                child: ConfettiBurst(play: _celebrate, child: _dial(p, window, dial)),
+              ),
+            ),
+            Positioned(
+              top: below + Gap.lg,
+              left: 0,
+              right: 0,
+              bottom: tabBar,
+              child: LayoutBuilder(builder: (context, box) {
+                final need = statusH + Gap.xs + actionsH;
+                final column = Column(children: [
+                  SizedBox(height: statusH, child: _statusLine(p, window)),
+                  const Spacer(),
+                  SizedBox(height: actionsH, child: _actions(p)),
+                ]);
+                // Very small screens with large text: scale the words and buttons down
+                // rather than push the circle off-centre.
+                if (box.maxHeight >= need) return column;
+                return FittedBox(child: SizedBox(width: box.maxWidth, height: need, child: column));
+              }),
+            ),
+          ]);
         }),
       ),
     ]);
@@ -473,9 +494,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           color: p.accentText,
           semantics: 'سلسلتك $streak يوم',
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            AnimatedNumber(value: streak, style: t.titleSmall?.copyWith(color: p.label, height: 1.1)),
+            AnimatedNumber(value: streak, style: t.titleMedium?.copyWith(color: p.accentText, height: 1.1)),
             const SizedBox(width: 3),
-            Text('يوم', style: t.labelMedium?.copyWith(color: p.secondaryLabel)),
+            Text('يوم', style: t.labelMedium?.copyWith(color: p.accentText.withValues(alpha: 0.8))),
           ]),
         ),
         const SizedBox(width: Gap.xs),
@@ -616,6 +637,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         value: value,
         color: color,
         face: face,
+        glass: true,
         child: AnimatedSwitcher(
           duration: Motion.of(context, const Duration(milliseconds: 420)),
           switchInCurve: Motion.enter,
@@ -636,7 +658,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     final t = Theme.of(context).textTheme;
     String? title;
     String? sub;
-    var color = p.label;
+    // Words on this screen are amber; only success and refusal keep their own colours.
+    var color = p.accentText;
     final open = _canCheckIn;
 
     String recordTitle() => switch (_record) {
@@ -658,7 +681,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
       if (_record != TodayCheckinStatus.none) {
         title = recordTitle();
         sub = recordSub();
-        color = _record == TodayCheckinStatus.rejected ? p.danger : (_record == TodayCheckinStatus.approved ? p.success : p.label);
+        color = _record == TodayCheckinStatus.rejected ? p.danger : (_record == TodayCheckinStatus.approved ? p.success : p.accentText);
       } else if (!_scheduleLoaded) {
         sub = 'نقرأ مواقيت الصلاة…';
       } else if (_schedule.isEmpty) {
@@ -671,7 +694,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           if (_record != TodayCheckinStatus.none) {
             title = recordTitle();
             sub = recordSub();
-            color = _record == TodayCheckinStatus.rejected ? p.danger : (_record == TodayCheckinStatus.approved ? p.success : p.label);
+            color = _record == TodayCheckinStatus.rejected ? p.danger : (_record == TodayCheckinStatus.approved ? p.success : p.accentText);
           } else {
             sub = 'يعمل بدون إنترنت داخل المسجد';
           }
@@ -685,7 +708,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           color = p.danger;
         case TodayFlow.face:
           title = _face.text;
-          color = _face.problem ? p.warning : p.label;
+          color = _face.problem ? p.warning : p.accentText;
         case TodayFlow.saving || TodayFlow.friendSaving:
           title = 'نوقّع التسجيل…';
         case TodayFlow.qr:
@@ -693,12 +716,12 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         case TodayFlow.friendFace:
           title = _friendError ?? _face.text;
           sub = _friend?.name;
-          color = _friendError != null ? p.danger : (_face.problem ? p.warning : p.label);
+          color = _friendError != null ? p.danger : (_face.problem ? p.warning : p.accentText);
         case TodayFlow.friendDone:
           final verified = _friendVerdict?.kind == PeerVerdictKind.verified;
           title = verified ? 'تم التحقق من وجه ${_friend?.name ?? ''}' : 'حُفظ بانتظار تأكيد مشرف آخر';
           sub = verified ? 'يُرسل عند المزامنة' : null;
-          color = verified ? p.success : p.label;
+          color = verified ? p.success : p.accentText;
       }
     }
 
@@ -722,13 +745,14 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   if (title != null && title.isNotEmpty)
                     Text(title,
-                        style: t.titleMedium?.copyWith(color: color),
+                        style: t.headlineSmall?.copyWith(color: color, height: 1.3),
                         textAlign: TextAlign.center,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis),
+                  if (title != null && title.isNotEmpty && sub != null && sub.isNotEmpty) const SizedBox(height: Gap.xxs),
                   if (sub != null && sub.isNotEmpty)
                     Text(sub,
-                        style: t.bodySmall?.copyWith(color: p.secondaryLabel),
+                        style: t.bodyMedium?.copyWith(color: p.accentText.withValues(alpha: 0.8)),
                         textAlign: TextAlign.center,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis),
@@ -814,36 +838,56 @@ class _ClosedFace extends StatelessWidget {
     final n = next;
     final digits = n == null ? '--:--' : _fmt(Duration(milliseconds: math.max(0, n.adhanUtcMs - now.millisecondsSinceEpoch)));
     final iqamah = n == null ? null : ((n.iqamahUtcMs - n.adhanUtcMs) / 60000).round();
+    final amber = p.accentText;
     return LayoutBuilder(builder: (context, c) {
-      final digitSize = c.maxWidth * 0.19;
+      // The countdown is the subject: large, amber, and on the exact centre of the circle
+      // (which is the centre of the screen). The lines around it are spaced evenly.
+      final w = c.maxWidth;
+      final digitSize = w * (digits.length > 5 ? 0.2 : 0.27);
       return Semantics(
         label: n == null ? 'مواعيد الفجر غير متوفرة' : 'يفتح التسجيل بعد $digits، الساعة ${_clock(n.adhanUtcMs)}',
         child: ExcludeSemantics(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(n == null ? 'مواعيد الفجر' : 'يُفتح التسجيل بعد', style: t.titleSmall?.copyWith(color: p.secondaryLabel)),
-              const SizedBox(height: 2),
-              RollingDigits(
+          child: Stack(alignment: Alignment.center, children: [
+            Align(
+              alignment: const Alignment(0, -0.5),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(n == null ? 'مواعيد الفجر' : 'يُفتح التسجيل بعد',
+                    style: t.titleMedium?.copyWith(color: amber.withValues(alpha: 0.85), fontSize: w * 0.06)),
+              ),
+            ),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: RollingDigits(
                 text: digits,
                 style: TextStyle(
                     fontFamily: 'NotoSansArabic',
                     fontSize: digitSize,
-                    height: 1.1,
-                    fontWeight: FontWeight.w400,
-                    color: p.label,
+                    height: 1.0,
+                    fontWeight: FontWeight.w700,
+                    color: amber,
+                    letterSpacing: -0.5,
                     fontFeatures: const [FontFeature.tabularFigures()]),
               ),
-              const SizedBox(height: 4),
-              if (n != null) ...[
-                _Meta(icon: Icons.wb_twilight_rounded, text: 'يفتح الساعة ${_clock(n.adhanUtcMs)}'),
-                if (iqamah != null && iqamah > 0) _Meta(icon: Icons.groups_rounded, text: 'الإقامة بعد $iqamah دقيقة'),
-              ] else if (loaded && !hasSchedule)
-                Text('تظهر بعد أول مزامنة', style: t.bodySmall)
-              else if (loaded)
-                Text('نلتقي فجر الغد بإذن الله', style: t.bodySmall),
-            ]),
-          ),
+            ),
+            Align(
+              alignment: const Alignment(0, 0.58),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (n != null) ...[
+                    _Meta(icon: Icons.wb_twilight_rounded, text: 'يفتح الساعة ${_clock(n.adhanUtcMs)}', size: w * 0.052),
+                    SizedBox(height: w * 0.025),
+                    if (iqamah != null && iqamah > 0)
+                      _Meta(icon: Icons.groups_rounded, text: 'الإقامة بعد $iqamah دقيقة', size: w * 0.052),
+                  ] else if (loaded && !hasSchedule)
+                    Text('تظهر بعد أول مزامنة', style: t.bodyMedium?.copyWith(color: amber))
+                  else if (loaded)
+                    Text('نلتقي فجر الغد بإذن الله', style: t.bodyMedium?.copyWith(color: amber)),
+                ]),
+              ),
+            ),
+          ]),
         ),
       );
     });
@@ -853,19 +897,18 @@ class _ClosedFace extends StatelessWidget {
 class _Meta extends StatelessWidget {
   final IconData icon;
   final String text;
-  const _Meta({required this.icon, required this.text});
+  final double size;
+  const _Meta({required this.icon, required this.text, this.size = 15});
 
   @override
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 2),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 15, color: p.accentText),
-        const SizedBox(width: 4),
-        Text(text, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: p.secondaryLabel)),
-      ]),
-    );
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(icon, size: size * 1.15, color: p.accentText),
+      SizedBox(width: size * 0.4),
+      Text(text,
+          style: Theme.of(context).textTheme.titleSmall?.copyWith(color: p.accentText.withValues(alpha: 0.9), fontSize: size)),
+    ]);
   }
 }
 
@@ -895,12 +938,12 @@ class _OpenFace extends StatelessWidget {
     final p = FajrPalette.of(context);
     final left = Duration(milliseconds: math.max(0, window.windowClosesUtcMs - now.millisecondsSinceEpoch));
     final digits = _fmt(left);
-    final ink = color.computeLuminance() > 0.5 ? Color.lerp(color, p.accentText, 0.6)! : color;
+    final ink = window.isTest ? color : p.accentText;
     return LayoutBuilder(builder: (context, c) {
       final inner = c.maxWidth;
       return Column(children: [
         SizedBox(
-          height: inner * 0.22,
+          height: inner * 0.27,
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Semantics(
@@ -916,12 +959,12 @@ class _OpenFace extends StatelessWidget {
                     duration: Motion.of(context, Motion.slow),
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       Padding(
-                        padding: EdgeInsets.only(top: inner * 0.03),
+                        padding: EdgeInsets.only(top: inner * 0.04),
                         child: RollingDigits(
                           text: digits,
                           style: TextStyle(
                               fontFamily: 'NotoSansArabic',
-                              fontSize: inner * 0.1,
+                              fontSize: inner * 0.13,
                               height: 1.1,
                               fontWeight: FontWeight.w700,
                               color: ink,
@@ -929,7 +972,7 @@ class _OpenFace extends StatelessWidget {
                         ),
                       ),
                       Text(window.isTest ? 'تجربة · تُغلق بعدها' : 'تُغلق النافذة',
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(color: p.secondaryLabel)),
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(color: ink.withValues(alpha: 0.8))),
                     ]),
                   ),
                 ),
@@ -937,12 +980,12 @@ class _OpenFace extends StatelessWidget {
             ),
           ),
         ),
-        Expanded(child: Center(child: CheckButton(size: inner * 0.5, glyph: glyph, onTap: onTap))),
+        Expanded(child: Center(child: CheckButton(size: inner * 0.46, glyph: glyph, onTap: onTap))),
         SizedBox(
-          height: inner * 0.16,
+          height: inner * 0.17,
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: _Meta(icon: Icons.groups_rounded, text: 'الإقامة ${_clock(window.iqamahUtcMs)}'),
+            child: _Meta(icon: Icons.groups_rounded, text: 'الإقامة ${_clock(window.iqamahUtcMs)}', size: inner * 0.05),
           ),
         ),
       ]);
@@ -1026,11 +1069,11 @@ class _Chip extends StatelessWidget {
     return Semantics(
       label: semantics,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: ShapeDecoration(color: p.surface.withValues(alpha: 0.92), shape: StadiumBorder(side: BorderSide(color: p.separator))),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 5),
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 6),
           Flexible(child: child),
         ]),
       ),
@@ -1054,13 +1097,13 @@ class _ActionPill extends StatelessWidget {
       pressedScale: 0.96,
       semanticLabel: label,
       child: Container(
-        height: 48,
+        height: 52,
         padding: EdgeInsets.symmetric(horizontal: compact ? Gap.lg : Gap.sm),
         decoration: ShapeDecoration(color: p.surface, shape: StadiumBorder(side: BorderSide(color: p.separator))),
         child: Row(mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max, mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 20, color: p.accentText),
-          const SizedBox(width: 6),
-          Flexible(child: Text(label, style: t.titleSmall, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          Icon(icon, size: 22, color: p.accentText),
+          const SizedBox(width: 8),
+          Flexible(child: Text(label, style: t.titleSmall?.copyWith(color: p.accentText), maxLines: 1, overflow: TextOverflow.ellipsis)),
         ]),
       ),
     );
@@ -1143,7 +1186,7 @@ class _Backdrop extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   colors: dark
                       ? const [Color(0x66000000), Color(0x40000000), Color(0x26000000)]
-                      : const [Color(0x99FFFFFF), Color(0x80FFFFFF), Color(0x66FFFFFF)],
+                      : const [Color(0x66FFFFFF), Color(0x40FFFFFF), Color(0x59FFFFFF)],
                 ),
               ),
             ),

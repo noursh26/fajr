@@ -72,7 +72,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const SizedBox(height: Gap.lg),
-                    const FajrScene(phase: ScenePhase.open, image: BrandArt.sanctuary, height: 300),
+                    const FajrScene(phase: ScenePhase.open, image: BrandArt.welcome, height: 300),
                     const SizedBox(height: Gap.lg),
                     FadeSlideIn(index: 2, child: Text('رجال الفجر', textAlign: TextAlign.center, style: t.displaySmall)),
                     const SizedBox(height: Gap.xs),
