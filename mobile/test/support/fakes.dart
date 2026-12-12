@@ -283,8 +283,8 @@ class FakeEngine implements CheckinEngine {
   }
 
   @override
-  Future<void> saveAssisted({required int mosqueId, required int recorderId, required bool asSupervisor, required AssistTarget target, String? pin, FaceCapture? face}) async {
-    calls.add('assist:${target.id}:${pin ?? 'face'}');
+  Future<void> saveAssisted({required int mosqueId, required int recorderId, required bool asSupervisor, required AssistTarget target, required FaceCapture face}) async {
+    calls.add('assist:${target.id}:face');
     pending++;
   }
 

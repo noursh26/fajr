@@ -1,0 +1,86 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Campaign;
+use App\Models\Checkin;
+use App\Models\Mosque;
+use App\Models\User;
+use App\Services\PrayerTimeService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+
+/** Checking a friend in is by their live face only, and members' codes stay private. */
+class AssistFaceOnlyTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Mosque $mosque;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Campaign::create([
+            'name' => 'حملة', 'slug' => 'assist', 'starts_at' => now()->subDay()->toDateString(),
+            'ends_at' => now()->addDays(30)->toDateString(), 'points_base' => 10, 'points_early' => 5,
+            'quorum_min_devices' => 3, 'checkin_window_minutes' => 30, 'status' => 'active',
+        ]);
+        $this->mosque = Mosque::create([
+            'name' => 'مسجد', 'city' => 'عمّان', 'country' => 'JO', 'latitude' => 31.9539, 'longitude' => 35.9106,
+            'geofence_radius_m' => 100, 'timezone' => 'Asia/Amman', 'calc_method' => 'JORDAN',
+            'iqamah_offset_min' => 20, 'status' => 'active',
+        ]);
+    }
+
+    private function user(string $name, string $role = User::ROLE_STUDENT): User
+    {
+        return User::create([
+            'name' => $name, 'username' => 'u_'.bin2hex(random_bytes(4)), 'role' => $role,
+            'mosque_id' => $this->mosque->id, 'pin_hash' => Hash::make('1234'), 'age_group' => User::AGE_HIGH,
+            'short_code' => (string) random_int(1000, 9999), 'trust_score' => 0.5, 'status' => 'active',
+        ]);
+    }
+
+    private function assist(User $actor, User $target, array $extra): array
+    {
+        $today = now($this->mosque->timezone)->toDateString();
+        $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
+
+        return $this->actingAs($actor, 'sanctum')->postJson('/api/v1/sync/outbox', [
+            'assisted_checkins' => [array_merge(['student_id' => $target->id, 'captured_at_utc_ms' => $ts->getTimestampMs()], $extra)],
+        ])->assertOk()->json('assisted_checkins.0');
+    }
+
+    public function test_a_friend_cannot_be_checked_in_with_a_pin_or_without_a_face(): void
+    {
+        $me = $this->user('أنا');
+        $friend = $this->user('صديقي');
+
+        $this->assertSame('face_required', $this->assist($me, $friend, ['pin' => '1234'])['reason']);
+        $this->assertSame('face_required', $this->assist($me, $friend, [])['reason']);
+        $this->assertSame(0, Checkin::count());
+    }
+
+    public function test_a_friend_without_an_enrolled_face_cannot_be_vouched_for_by_a_regular_user(): void
+    {
+        $me = $this->user('أنا');
+        $friend = $this->user('صديقي');
+        $face = array_map(fn ($i) => round(sin(($i + 1) * 0.41) / 6.0, 6), range(0, 63));
+
+        $this->assertSame('target_face_not_enrolled', $this->assist($me, $friend, ['face_probe_vector' => $face, 'face_liveness_score' => 0.95])['reason']);
+        $this->assertSame(0, Checkin::count());
+    }
+
+    public function test_member_codes_are_only_sent_to_supervisors(): void
+    {
+        $student = $this->user('طالب');
+        $supervisor = $this->user('مشرف', User::ROLE_COORDINATOR);
+
+        $codes = collect($this->actingAs($student, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertOk()->json('mosque_roster'))->pluck('short_code');
+        $this->assertTrue($codes->every(fn ($c) => $c === null), 'a regular user never receives anyone\'s code');
+
+        $codes = collect($this->actingAs($supervisor, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertOk()->json('mosque_roster'))->pluck('short_code');
+        $this->assertTrue($codes->filter()->isNotEmpty());
+    }
+}

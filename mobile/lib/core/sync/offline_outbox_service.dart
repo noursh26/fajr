@@ -150,6 +150,12 @@ class OfflineOutboxService {
         return 'الوجه المسجّل يطابق صاحب الهاتف وليس الصديق.';
       case 'face_swap_same_day_reuse':
         return 'تم استخدام نفس الوجه لطالب آخر اليوم.';
+      case 'face_required':
+        return 'تسجيل حضور الصديق يكون بمسح وجهه فقط.';
+      case 'target_face_not_enrolled':
+        return 'صديقك لم يسجّل وجهه بعد — يسجّل حضوره بنفسه أو عبر المشرف.';
+      case 'peer_face_mismatch':
+        return 'الوجه لم يطابق وجه الصديق المسجّل.';
       default:
         if (reason != null && reason.trim().isNotEmpty && !reason.contains('_')) {
           return reason.trim();
