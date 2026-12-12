@@ -63,8 +63,7 @@ abstract class CheckinEngine {
     required int recorderId,
     required bool asSupervisor,
     required AssistTarget target,
-    String? pin,
-    FaceCapture? face,
+    required FaceCapture face,
   });
 
   Future<List<AssistTarget>> searchRoster(String query, {int? excludeId});
@@ -256,8 +255,7 @@ class DeviceCheckinEngine implements CheckinEngine {
     required int recorderId,
     required bool asSupervisor,
     required AssistTarget target,
-    String? pin,
-    FaceCapture? face,
+    required FaceCapture face,
   }) async {
     final now = await clock.currentMonotonicUtcMs();
     final day = await _dayKey();
@@ -270,9 +268,8 @@ class DeviceCheckinEngine implements CheckinEngine {
             'student_id': target.id,
             'captured_at_utc_ms': now,
             'as_supervisor': asSupervisor,
-            if (pin != null && pin.isNotEmpty) 'pin': pin,
-            if (face != null) 'face_probe_vector': face.embedding,
-            if (face != null) 'face_liveness_score': face.livenessScore,
+            'face_probe_vector': face.embedding,
+            'face_liveness_score': face.livenessScore,
           },
         ],
       },

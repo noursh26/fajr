@@ -83,6 +83,7 @@ class OfflineSyncController extends Controller
             )
         );
 
+        $canSeeCodes = in_array($user->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true);
         $roster = User::query()
             ->where('mosque_id', $mosque->id)
             ->where('status', 'active')
@@ -92,7 +93,8 @@ class OfflineSyncController extends Controller
             ->map(fn (User $u) => [
                 'id' => $u->id,
                 'name' => $u->name,
-                'short_code' => $u->short_code,
+                // A member's code is also a sign-in identifier: only supervisors see it.
+                'short_code' => $canSeeCodes ? $u->short_code : null,
                 'age_group' => $u->age_group,
                 'has_phone' => $u->has_phone,
                 'has_biometric' => (bool) $u->biometric_exists,
@@ -188,7 +190,6 @@ class OfflineSyncController extends Controller
             'assisted_checkins' => ['nullable', 'array', 'max:50'],
             'assisted_checkins.*.student_id' => ['required', 'integer', 'exists:users,id'],
             'assisted_checkins.*.captured_at_utc_ms' => ['required', 'integer'],
-            'assisted_checkins.*.pin' => ['nullable', 'string', 'max:12'],
             'assisted_checkins.*.face_probe_vector' => ['nullable', 'array', 'min:64', 'max:512'],
             'assisted_checkins.*.face_liveness_score' => ['nullable', 'numeric', 'between:0,1'],
             'assisted_checkins.*.as_supervisor' => ['nullable', 'boolean'],
@@ -378,6 +379,13 @@ class OfflineSyncController extends Controller
                 continue;
             }
 
+            // Checking someone else in is by their live face only (never a PIN or a code).
+            $actorIsSupervisor = in_array($actor->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true);
+            if (empty($item['face_probe_vector'])) {
+                $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'face_required'];
+                continue;
+            }
+
             // Anti-Face-Swap Guard: Verify probe face is NOT recorder's own face AND NOT reused on another student today!
             $hasLiveFaceMatch = false;
             $faceSimilarity = null;
@@ -419,19 +427,26 @@ class OfflineSyncController extends Controller
                     continue;
                 }
 
+                // A regular user can only vouch for someone whose face can actually be compared.
+                // Supervisors may record a child with no enrolled face; that waits for co-signers.
+                if (! $actorIsSupervisor && ! $targetStudent->biometric) {
+                    $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'target_face_not_enrolled'];
+                    continue;
+                }
+                if (! $actorIsSupervisor && ! $probeCheck['matched']) {
+                    $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'peer_face_mismatch'];
+                    continue;
+                }
+
                 $hasLiveFaceMatch = $probeCheck['matched'];
                 $faceSimilarity = $probeCheck['similarity'];
                 $faceProbeHash = hash('sha3-256', json_encode($probeVec));
                 $faceProbeEncrypted = $this->crypto->encryptVector($probeVec);
             }
 
-            // A friend typing the student's PIN is a credential check: it shares the per-account
-            // lockout with sign-in so the outbox cannot be used to guess PINs.
+            // PINs are no longer accepted for someone else: anyone who learns a friend's PIN
+            // could otherwise check them in without them being there.
             $pinVerified = false;
-            if (! empty($item['pin']) && $targetStudent->pin_hash && ! LoginThrottle::isLocked($targetStudent->id)) {
-                $pinVerified = Hash::check($item['pin'], $targetStudent->pin_hash);
-                $pinVerified ? LoginThrottle::clear($targetStudent->id) : LoginThrottle::fail($targetStudent->id);
-            }
 
             $isSupervisorFlow = ! empty($item['as_supervisor'])
                 && in_array($actor->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true);

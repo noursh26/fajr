@@ -232,7 +232,9 @@ class FajrZeroTrustTest extends TestCase
         // Low-trust supervisor 1 records kid -> awaits quorum (0.55 < 1.00)
         $res1 = $this->actingAs($supLow1, 'sanctum')->postJson('/api/v1/sync/outbox', [
             'assisted_checkins' => [
-                ['student_id' => $kid->id, 'captured_at_utc_ms' => $validTs->getTimestampMs(), 'as_supervisor' => true],
+                // Live face of the child (no enrolled face to compare with, so it waits for co-signers).
+                ['student_id' => $kid->id, 'captured_at_utc_ms' => $validTs->getTimestampMs(), 'as_supervisor' => true,
+                    'face_probe_vector' => array_map(fn ($i) => sin($i * 0.37), range(0, 127)), 'face_liveness_score' => 0.95],
             ],
         ])->assertOk();
 

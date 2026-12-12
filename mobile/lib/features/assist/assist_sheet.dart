@@ -11,7 +11,8 @@ import '../../design/visuals.dart';
 import '../face/face_scan_screen.dart';
 
 /// Record attendance for a child or friend without a phone: pick them from the
-/// offline roster, then confirm with their face (or their PIN). Works offline.
+/// offline roster, then confirm with a live scan of *their* face. Face only: a PIN
+/// or a code could be known by someone who is not there. Works offline.
 class AssistSheet extends StatefulWidget {
   final VoidCallback onSaved;
   const AssistSheet({super.key, required this.onSaved});
@@ -24,9 +25,9 @@ class _AssistSheetState extends State<AssistSheet> {
   final _search = TextEditingController();
   List<AssistTarget> _results = const [];
   AssistTarget? _selected;
-  String _pin = '';
-  bool _usePin = false;
   bool _saving = false;
+
+  bool get _isSupervisor => context.services.session.session?.isSupervisor ?? false;
   bool _saved = false;
   String? _error;
 
@@ -50,7 +51,7 @@ class _AssistSheetState extends State<AssistSheet> {
     if (mounted) setState(() => _results = rows);
   }
 
-  Future<void> _save({FaceCapture? face, String? pin}) async {
+  Future<void> _save(FaceCapture face) async {
     final s = context.services;
     final session = s.session.session;
     final target = _selected;
@@ -65,7 +66,6 @@ class _AssistSheetState extends State<AssistSheet> {
         recorderId: session.userId,
         asSupervisor: session.isSupervisor,
         target: target,
-        pin: pin,
         face: face,
       );
       HapticFeedback.heavyImpact();
@@ -89,7 +89,7 @@ class _AssistSheetState extends State<AssistSheet> {
       title: 'وجه ${_selected!.name}',
       validator: s.checkin.validatePeerFace,
     );
-    if (capture != null && mounted) await _save(face: capture);
+    if (capture != null && mounted) await _save(capture);
   }
 
   @override
@@ -142,7 +142,7 @@ class _AssistSheetState extends State<AssistSheet> {
         const SizedBox(height: 4),
         Text('لطفل أو صديق ليس معه هاتف. تُحفظ على هاتفك وتُرسل لاحقاً.', style: t.bodyMedium),
         const SizedBox(height: Gap.md),
-        FajrTextField(controller: _search, label: 'ابحث بالاسم أو الرمز', icon: Icons.search_rounded, onChanged: _query),
+        FajrTextField(controller: _search, label: 'ابحث بالاسم', icon: Icons.search_rounded, onChanged: _query),
         const SizedBox(height: Gap.md),
         Flexible(
           child: _results.isEmpty
@@ -157,26 +157,33 @@ class _AssistSheetState extends State<AssistSheet> {
                   separatorBuilder: (_, __) => const SizedBox(height: Gap.xs),
                   itemBuilder: (_, i) {
                     final r = _results[i];
+                    // Without an enrolled face there is nothing to compare with, so only a
+                    // supervisor (whose record waits for co-signers) can record them.
+                    final canPick = r.hasBiometric || _isSupervisor;
                     return FadeSlideIn(
                       index: i,
-                      child: FajrCard(
-                        radius: Radii.tile,
-                        padding: const EdgeInsets.all(Gap.sm),
-                        onTap: () => setState(() {
-                          _selected = r;
-                          _usePin = !r.hasBiometric;
-                        }),
-                        child: Row(children: [
-                          InitialsAvatar(name: r.name),
-                          const SizedBox(width: Gap.sm),
-                          Expanded(
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text(r.name, style: t.titleSmall),
-                              if (r.shortCode != null) Text('الرمز ${r.shortCode}', style: t.bodySmall),
-                            ]),
-                          ),
-                          Icon(Icons.chevron_right_rounded, color: p.secondaryLabel),
-                        ]),
+                      child: Opacity(
+                        opacity: canPick ? 1 : 0.5,
+                        child: FajrCard(
+                          radius: Radii.tile,
+                          padding: const EdgeInsets.all(Gap.sm),
+                          onTap: canPick ? () => setState(() => _selected = r) : null,
+                          child: Row(children: [
+                            InitialsAvatar(name: r.name),
+                            const SizedBox(width: Gap.sm),
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text(r.name, style: t.titleSmall),
+                                if (!r.hasBiometric)
+                                  Text(
+                                    canPick ? 'لم يسجّل وجهه — يحتاج تأكيد مشرف آخر' : 'لم يسجّل وجهه بعد',
+                                    style: t.bodySmall,
+                                  ),
+                              ]),
+                            ),
+                            if (canPick) Icon(Icons.chevron_right_rounded, color: p.secondaryLabel),
+                          ]),
+                        ),
                       ),
                     );
                   },
@@ -201,42 +208,18 @@ class _AssistSheetState extends State<AssistSheet> {
           Expanded(child: Text(r.name, style: t.titleMedium)),
         ]),
         const SizedBox(height: Gap.lg),
-        FajrSegmented<bool>(
-          segments: const [(false, 'بالوجه'), (true, 'بالرمز السري')],
-          value: _usePin,
-          onChanged: (v) => setState(() {
-            _usePin = v;
-            _pin = '';
-            _error = null;
-          }),
+        Text(
+          r.hasBiometric
+              ? 'وجّه الكاميرا إلى وجه ${r.name} — لا تُحفظ أي صورة.'
+              : 'وجّه الكاميرا إلى وجه ${r.name}. لم يسجّل وجهه بعد، فيُرسل التسجيل لتأكيد مشرف آخر.',
+          style: t.bodyMedium,
         ),
-        const SizedBox(height: Gap.lg),
-        AnimatedSize(
-          duration: Motion.of(context, Motion.medium),
-          curve: Motion.enter,
-          child: _usePin
-              ? Column(children: [
-                  Text('يُدخل ${r.name} رمزه السري', style: t.bodyMedium),
-                  const SizedBox(height: Gap.md),
-                  PinPad(
-                    value: _pin,
-                    error: _error,
-                    onChanged: (v) {
-                      setState(() => _pin = v);
-                      if (v.length == 4) _save(pin: v);
-                    },
-                  ),
-                ])
-              : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Text(r.hasBiometric ? 'وجّه الكاميرا إلى وجه ${r.name} — لا تُحفظ أي صورة.' : '${r.name} لم يسجّل وجهه بعد؛ استخدم الرمز السري.', style: t.bodyMedium),
-                  const SizedBox(height: Gap.md),
-                  FajrButton(label: 'مسح الوجه', icon: Icons.center_focus_strong_rounded, loading: _saving, onPressed: r.hasBiometric && !_saving ? _withFace : null),
-                  if (_error != null) ...[
-                    const SizedBox(height: Gap.xs),
-                    Text(_error!, style: TextStyle(color: p.danger, fontWeight: FontWeight.w700, fontSize: 13)),
-                  ],
-                ]),
-        ),
+        const SizedBox(height: Gap.md),
+        FajrButton(label: 'مسح الوجه', icon: Icons.center_focus_strong_rounded, loading: _saving, onPressed: _saving ? null : _withFace),
+        if (_error != null) ...[
+          const SizedBox(height: Gap.xs),
+          Text(_error!, style: TextStyle(color: p.danger, fontWeight: FontWeight.w700, fontSize: 13)),
+        ],
       ],
     );
   }
