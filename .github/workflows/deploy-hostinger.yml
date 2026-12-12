@@ -92,6 +92,16 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: fajr_ci
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
     defaults:
       run:
         working-directory: backend
@@ -102,7 +112,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: "8.4"
-          extensions: mbstring, pdo_sqlite, sodium, intl, bcmath
+          extensions: mbstring, pdo_sqlite, pdo_mysql, sodium, intl, bcmath
           coverage: none
 
       - name: Cache Composer packages
@@ -125,6 +135,22 @@ jobs:
 
       - name: Run PHPUnit test suite
         run: php artisan test --colors=always
+
+      # Production runs MySQL; SQLite tolerates DDL that MySQL rejects (e.g. dropping an
+      # index a foreign key needs — the 2026-12-12 deploy failure). Run every migration
+      # forward, back one step and forward again against the real engine.
+      - name: Migrate on MySQL (production engine)
+        env:
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: "3306"
+          DB_DATABASE: fajr_ci
+          DB_USERNAME: root
+          DB_PASSWORD: root
+        run: |
+          php artisan migrate:fresh --seed --force
+          php artisan migrate:rollback --step=1 --force
+          php artisan migrate --force
 
   build-admin:
     name: Build Static Next.js 16 Admin & Download Page
@@ -249,8 +275,11 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos
           flutter test
+          # --obfuscate + --split-debug-info: smaller Dart code; the symbols needed to
+          # read crash stack traces are kept as a CI artifact (flutter symbolize).
           flutter build apk --release \
             --target-platform android-arm64,android-arm \
+            --obfuscate --split-debug-info=build/debug-symbols \
             --build-name="${VERSION_NAME}" \
             --build-number="${BUILD_NUM}" \
             --dart-define="FAJR_API_URL=${API_URL}"
@@ -309,6 +338,13 @@ jobs:
           name: fajr-release-apk
           path: apk-dist/
           retention-days: 14
+
+      - name: Upload Dart debug symbols (to decode obfuscated crash traces)
+        uses: actions/upload-artifact@v7
+        with:
+          name: fajr-debug-symbols-${{ github.run_number }}
+          path: mobile/build/debug-symbols/
+          retention-days: 90
 
       - name: Shred ephemeral signing keystore
         if: always()

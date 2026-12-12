@@ -36,6 +36,34 @@ def patch_app_build_gradle(path: Path) -> None:
     # 2. Enforce minSdk = 24
     text = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", text)
 
+    # 2b. Ship only the ARM ABIs that phones use. Plugin AARs (ONNX Runtime, ML Kit)
+    # bundle x86_64 libraries too (~48 MB) even with `--target-platform`, which only
+    # limits Flutter's own engine — so the app could never run on x86_64 anyway and
+    # those libraries were dead weight.
+    if "abiFilters" not in text:
+        text = re.sub(
+            r"(minSdk = 24\n)",
+            # The Flutter Gradle plugin pre-fills every ABI it supports (x86_64 included),
+            # so clear the list first: "+=" alone would only add to it.
+            r'\1        ndk {\n            abiFilters.clear()\n            abiFilters += listOf("arm64-v8a", "armeabi-v7a")\n        }\n',
+            text,
+            count=1,
+        )
+        if "abiFilters" not in text:
+            raise RuntimeError(f"Could not add abiFilters to {path}")
+
+    # 2c. Compress native libraries inside the APK. The APK is downloaded from our
+    # site (not Play's per-device delivery), so download size matters most: the ARM
+    # libraries shrink from ~102 MB to ~45 MB. Android extracts only the phone's own
+    # ABI at install, so space used on the phone stays about the same.
+    if "useLegacyPackaging" not in text:
+        text = re.sub(
+            r"\nandroid\s*\{",
+            "\nandroid {\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n",
+            text,
+            count=1,
+        )
+
     # 3. Inject signingConfigs + hardened release buildType
     release_block = """    signingConfigs {
         if (keystorePropertiesFile.exists()) {
