@@ -38,6 +38,28 @@ class OfflineSyncController extends Controller
      * - Lightweight mosque student roster (NO phone numbers/sensitive PII, NO printed cards needed!)
      * - User's active BLE rotating seed + current trust score
      */
+    /** @return array{fajr_date: string, status: string, rejection_reason: ?string}|null */
+    private function todayCheckin(User $user, Mosque $mosque, Campaign $campaign): ?array
+    {
+        $fajrDate = $this->prayerTimes->evaluateTimestamp(
+            $mosque,
+            CarbonImmutable::now(),
+            (int) $campaign->checkin_window_minutes
+        )['fajr_date'];
+        $checkin = Checkin::query()
+            ->where('student_id', $user->id)
+            ->where('campaign_id', $campaign->id)
+            ->where('fajr_date', $fajrDate)
+            ->where('prayer', 'fajr')
+            ->first(['fajr_date', 'status', 'rejection_reason']);
+
+        return $checkin ? [
+            'fajr_date' => $fajrDate,
+            'status' => $checkin->status,
+            'rejection_reason' => $checkin->rejection_reason,
+        ] : null;
+    }
+
     public function bootstrapOfflinePack(Request $request): JsonResponse
     {
         /** @var User $user */
@@ -117,6 +139,10 @@ class OfflineSyncController extends Controller
             ],
             'fajr_schedule_30d' => $schedule,
             'mosque_roster' => $roster,
+            // The server's record of this user's check-in for the current Fajr date (or null).
+            // The app reconciles with it, so a record removed by an admin (e.g. purged test
+            // check-ins) no longer shows as "checked in" on the phone.
+            'today_checkin' => $this->todayCheckin($user, $mosque, $campaign),
         ]);
     }
 
