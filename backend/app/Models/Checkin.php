@@ -21,6 +21,8 @@ class Checkin extends Model
         'mosque_id',
         'checked_in_mosque_id',
         'fajr_date',
+        'prayer',
+        'is_test',
         'primary_method',
         'in_main_cluster',
         'peer_edge_count',

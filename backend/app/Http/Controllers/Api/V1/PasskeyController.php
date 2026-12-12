@@ -151,7 +151,7 @@ class PasskeyController extends Controller
 
         $passkey = UserPasskey::query()->where('credential_id', $validated['credential_id'])->with('user')->first();
         $user = $passkey?->user;
-        if (! $passkey || ! $user || $user->status !== 'active') {
+        if (! $passkey || ! $user || $user->status !== 'active' || $user->role === User::ROLE_SUPER_ADMIN) {
             return $fail();
         }
         if (! $this->verify($passkey->public_key_ed25519, self::loginMessage($passkey->credential_id, $validated['challenge']), $validated['signature'])) {

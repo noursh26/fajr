@@ -67,16 +67,9 @@ class HybridPostQuantumAndAdminTest extends TestCase
 
         $today = now($mosque->timezone)->toDateString();
         $validTs = app(PrayerTimeService::class)->getFajrWindowForDate($mosque, $today, 30)['adhan_utc']->addMinutes(5);
-        $canonical = "fajr|{$student->id}|{$today}|{$validTs->getTimestampMs()}";
-
-        $edSigB64 = base64_encode(sodium_crypto_sign_detached($canonical, $edSk));
-        $pqSigB64 = base64_encode($pqSk->sign($canonical, 'fajr-outbox-v1')->bytes());
-
-        $payload = [
+        // Exactly like the app: the signed canonical string IS the queued JSON body.
+        $body = [
             'device_uid' => 'pqc-hybrid-dev-1',
-            'sig_alg' => 'ed25519+ml-dsa-44',
-            'payload_signature_ed25519' => $edSigB64,
-            'payload_signature_mldsa44' => $pqSigB64,
             'self_checkin' => [
                 'gps_lat' => 31.9540,
                 'gps_lng' => 35.9107,
@@ -85,12 +78,31 @@ class HybridPostQuantumAndAdminTest extends TestCase
                 'self_face_liveness_score' => 0.96,
             ],
         ];
+        $canonical = json_encode($body);
+
+        $edSigB64 = base64_encode(sodium_crypto_sign_detached($canonical, $edSk));
+        $pqSigB64 = base64_encode($pqSk->sign($canonical, 'fajr-outbox-v1')->bytes());
+
+        $payload = array_merge($body, [
+            'sig_alg' => 'ed25519+ml-dsa-44',
+            'payload_signature_ed25519' => $edSigB64,
+            'payload_signature_mldsa44' => $pqSigB64,
+        ]);
 
         // 1. Valid hybrid Ed25519 + ML-DSA-44 signature succeeds (200 OK)
         $this->actingAs($student, 'sanctum')
             ->withHeader('X-Signed-Payload', $canonical)
             ->postJson('/api/v1/sync/outbox', $payload)
             ->assertOk();
+
+        // 1b. A valid signature over one payload must not vouch for a different body.
+        $swapped = $payload;
+        $swapped['self_checkin']['gps_lat'] = 31.9999;
+        $this->actingAs($student, 'sanctum')
+            ->withHeader('X-Signed-Payload', $canonical)
+            ->postJson('/api/v1/sync/outbox', $swapped)
+            ->assertStatus(401)
+            ->assertJsonPath('code', 'SIGNED_PAYLOAD_MISMATCH');
 
         // 2. Tampered ML-DSA-44 signature (even with valid Ed25519!) MUST be rejected (401)!
         $tamperedBytes = base64_decode($pqSigB64);

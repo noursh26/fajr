@@ -14,6 +14,29 @@ class PrayerTimeService
 {
     public const CLOCK_SYNC_GRACE_SECONDS = 30;
 
+    public const FAJR = 'fajr';
+
+    /** Every prayer the engine can compute a window for. Campaigns choose which ones they track. */
+    public const PRAYERS = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'];
+
+    /** @var array<string, string> engine key → islamic-network library key */
+    private const LIB_KEYS = [
+        'fajr' => PrayerTimes::FAJR,
+        'dhuhr' => PrayerTimes::ZHUHR,
+        'asr' => PrayerTimes::ASR,
+        'maghrib' => PrayerTimes::MAGHRIB,
+        'isha' => PrayerTimes::ISHA,
+    ];
+
+    /** Arabic display names, shared with the admin console and the app. */
+    public const LABELS_AR = [
+        'fajr' => 'الفجر',
+        'dhuhr' => 'الظهر',
+        'asr' => 'العصر',
+        'maghrib' => 'المغرب',
+        'isha' => 'العشاء',
+    ];
+
     /**
      * Compute Fajr adhan, iqamah, and strict check-in window for a mosque on a local date (Y-m-d).
      *
@@ -30,7 +53,22 @@ class PrayerTimeService
      */
     public function getFajrWindowForDate(Mosque $mosque, string $localDate, int $windowMinutes = 30): array
     {
+        return $this->getPrayerWindowForDate($mosque, $localDate, self::FAJR, $windowMinutes);
+    }
+
+    /**
+     * Window for any supported prayer: [adhan, adhan + windowMinutes] with the iqamah offset.
+     * While the mosque is in test mode, today's window is replaced by the practice window.
+     */
+    public function getPrayerWindowForDate(Mosque $mosque, string $localDate, string $prayer = self::FAJR, int $windowMinutes = 30): array
+    {
         $tz = new DateTimeZone($mosque->timezone ?: 'Asia/Amman');
+
+        $test = $this->testWindowFor($mosque, $localDate, $tz);
+        if ($test !== null) {
+            return $test + ['prayer' => $prayer];
+        }
+
         $method = in_array($mosque->calc_method, Method::getMethodCodes(), true)
             ? $mosque->calc_method
             : Method::METHOD_MWL;
@@ -47,8 +85,9 @@ class PrayerTimeService
             PrayerTimes::TIME_FORMAT_24H
         );
 
-        $fajrHhMm = $times[PrayerTimes::FAJR] ?? '04:30';
-        $adhanLocal = CarbonImmutable::createFromFormat('Y-m-d H:i', $localDate.' '.$fajrHhMm, $tz)
+        $libKey = self::LIB_KEYS[$prayer] ?? PrayerTimes::FAJR;
+        $hhMm = $times[$libKey] ?? '04:30';
+        $adhanLocal = CarbonImmutable::createFromFormat('Y-m-d H:i', $localDate.' '.$hhMm, $tz)
             ->addMinutes((int) $mosque->adhan_offset_min);
 
         $iqamahLocal = $adhanLocal->addMinutes(max(5, (int) $mosque->iqamah_offset_min));
@@ -56,6 +95,8 @@ class PrayerTimeService
 
         return [
             'fajr_date' => $localDate,
+            'prayer' => $prayer,
+            'is_test' => false,
             'timezone' => $tz->getName(),
             'adhan_local' => $adhanLocal->toIso8601String(),
             'iqamah_local' => $iqamahLocal->toIso8601String(),
@@ -63,6 +104,35 @@ class PrayerTimeService
             'adhan_utc' => $adhanLocal->utc(),
             'iqamah_utc' => $iqamahLocal->utc(),
             'window_closes_utc' => $windowClosesLocal->utc(),
+        ];
+    }
+
+    /**
+     * Practice window opened from the console: starts when the admin pressed "start", the
+     * early-bonus cut-off sits at its midpoint, and it closes at the chosen end time.
+     */
+    private function testWindowFor(Mosque $mosque, string $localDate, DateTimeZone $tz): ?array
+    {
+        if (! $mosque->test_mode_started_at || ! $mosque->test_mode_until) {
+            return null;
+        }
+        $start = CarbonImmutable::instance($mosque->test_mode_started_at)->setTimezone($tz);
+        $end = CarbonImmutable::instance($mosque->test_mode_until)->setTimezone($tz);
+        if ($end->isPast() || $start->toDateString() !== $localDate) {
+            return null;
+        }
+        $iqamah = $start->addSeconds((int) floor($start->diffInSeconds($end) / 2));
+
+        return [
+            'fajr_date' => $localDate,
+            'is_test' => true,
+            'timezone' => $tz->getName(),
+            'adhan_local' => $start->toIso8601String(),
+            'iqamah_local' => $iqamah->toIso8601String(),
+            'window_closes_local' => $end->toIso8601String(),
+            'adhan_utc' => $start->utc(),
+            'iqamah_utc' => $iqamah->utc(),
+            'window_closes_utc' => $end->utc(),
         ];
     }
 
@@ -82,6 +152,8 @@ class PrayerTimeService
             $w = $this->getFajrWindowForDate($mosque, $dateStr, $windowMinutes);
             $schedule[] = [
                 'fajr_date' => $w['fajr_date'],
+                'prayer' => $w['prayer'],
+                'is_test' => $w['is_test'],
                 'adhan_utc_ms' => $w['adhan_utc']->getTimestampMs(),
                 'iqamah_utc_ms' => $w['iqamah_utc']->getTimestampMs(),
                 'window_closes_utc_ms' => $w['window_closes_utc']->getTimestampMs(),
@@ -121,6 +193,8 @@ class PrayerTimeService
 
         return [
             'fajr_date' => $localDate,
+            'prayer' => $window['prayer'],
+            'is_test' => $window['is_test'],
             'in_window' => $inWindow,
             'is_early' => $isEarly,
             'adhan_utc' => $window['adhan_utc'],
