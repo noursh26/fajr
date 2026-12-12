@@ -133,6 +133,33 @@ class DeviceCheckinEngine implements CheckinEngine {
     }
   }
 
+  /// Brings the phone's "today" state in line with the server's record. The server is
+  /// the source of truth once a check-in has been uploaded: if an admin removed it (for
+  /// example purged test check-ins) the phone forgets it too. A check-in still waiting in
+  /// the outbox is never discarded.
+  static Future<void> reconcileTodayWithServer({
+    required int userId,
+    required SyncedSelfCheckinOutcome? server,
+    required bool hasUnsyncedRecords,
+  }) async {
+    if (server != null) {
+      await persistSyncedSelfOutcome(userId: userId, outcome: server);
+      return;
+    }
+    try {
+      final raw = await _storage.read(key: _todayStateKey);
+      if (raw == null) return;
+      final j = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      if ((j['user_id'] as num?)?.toInt() != userId) return;
+      final unsynced = j['status'] == TodayCheckinStatus.savedLocally.name && hasUnsyncedRecords;
+      if (unsynced) return;
+      await _storage.delete(key: _todayStateKey);
+      await _storage.delete(key: _lastDayKey);
+    } catch (_) {
+      // Leave the local state as it is if storage is unavailable.
+    }
+  }
+
   Future<String> _dayKey() async {
     final now = await clock.currentMonotonicUtcMs();
     return DateTime.fromMillisecondsSinceEpoch(now, isUtc: true).toIso8601String().substring(0, 10);

@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../../app/checkin_engine.dart';
 import '../crypto/ble_token_service.dart';
 import '../sync/offline_outbox_service.dart';
 import '../time/offline_clock_service.dart';
@@ -214,6 +215,21 @@ class HttpFajrBackend implements FajrBackend {
         await _outbox.cacheMosqueRoster(roster);
         if (data['fajr_schedule_30d'] is List) {
           await _storage.write(key: _scheduleKey, value: jsonEncode(data['fajr_schedule_30d']));
+        }
+
+        if (data.containsKey('today_checkin')) {
+          final t = data['today_checkin'];
+          await DeviceCheckinEngine.reconcileTodayWithServer(
+            userId: session.userId,
+            server: t is Map
+                ? SyncedSelfCheckinOutcome(
+                    fajrDate: '${t['fajr_date']}',
+                    status: '${t['status']}',
+                    rejectionReason: t['rejection_reason'] as String?,
+                  )
+                : null,
+            hasUnsyncedRecords: await _outbox.pendingOutboxCount() > 0,
+          );
         }
 
         final streak = ((data['user_trust'] as Map?)?['streak'] as Map?) ?? const {};

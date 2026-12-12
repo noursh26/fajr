@@ -193,10 +193,17 @@ class AdminFullControlAndTestModeTest extends TestCase
         $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')
             ->assertOk()->assertJsonPath('test_mode.active', true)
             ->assertJsonPath('fajr_schedule_30d.0.is_test', true);
+        $this->assertNotNull(
+            $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->json('today_checkin.status'),
+            'the app learns about today\'s check-in from the server'
+        );
 
         $this->actingAs($this->admin, 'sanctum')->deleteJson("/api/v1/admin/mosques/{$this->mosque->id}/test-mode", ['purge' => true])
             ->assertOk()->assertJsonPath('purged_checkins', 1)->assertJsonPath('mosque.test_mode_active', false);
         $this->assertSame(0, Checkin::count());
+        // After the purge the server says "no check-in today", so the phone clears its local state.
+        $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')
+            ->assertOk()->assertJsonPath('today_checkin', null);
         $this->assertSame(0, (int) StreakState::where('student_id', $s->id)->value('total_points'));
     }
 

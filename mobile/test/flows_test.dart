@@ -1,6 +1,7 @@
 import 'package:fajr_mobile/app/checkin_engine.dart';
 import 'package:fajr_mobile/core/api/models.dart';
 import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
+import 'package:fajr_mobile/design/motion.dart';
 import 'package:fajr_mobile/design/visuals.dart';
 import 'package:fajr_mobile/features/account/account_screen.dart';
 import 'package:fajr_mobile/features/face/face_scan_screen.dart';
@@ -173,7 +174,7 @@ void main() {
     // Saved locally only: must NOT claim server approval or optimistically increment streak (stays 9).
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
     expect(find.text('تم اعتماد حضورك!'), findsNothing);
-    expect(find.text('9'), findsOneWidget);
+    expect(find.descendant(of: find.byType(AnimatedNumber), matching: find.text('9')), findsOneWidget);
     expect(find.text('10'), findsNothing);
     expect(engine.calls, ['probe', 'self:1:7']);
 
