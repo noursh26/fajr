@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Native launch screen: the same night sky colour the "First Light" intro starts on,
+     so the hand-off from Android to Flutter is seamless (no white flash). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/fajr_night" />
+</layer-list>

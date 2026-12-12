@@ -6,6 +6,7 @@ import '../design/tokens.dart';
 import '../design/theme.dart';
 import '../design/visuals.dart';
 import '../features/auth/welcome_screen.dart';
+import '../features/intro/fajr_intro.dart';
 import 'app_scope.dart';
 import 'shell.dart';
 
@@ -15,7 +16,11 @@ class FajrApp extends StatelessWidget {
   final AppServices services;
   final bool restoreSession;
 
-  const FajrApp({super.key, required this.services, this.restoreSession = true});
+  /// Plays the "First Light" opening on launch. Off by default in tests (they pass
+  /// restoreSession: false); can be forced on to test the intro itself.
+  final bool? showIntro;
+
+  const FajrApp({super.key, required this.services, this.restoreSession = true, this.showIntro});
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +49,7 @@ class FajrApp extends StatelessWidget {
             child: child!,
           );
         },
-        home: SessionGate(restore: restoreSession),
+        home: SessionGate(restore: restoreSession, intro: showIntro ?? restoreSession),
       ),
     );
   }
@@ -52,7 +57,8 @@ class FajrApp extends StatelessWidget {
 
 class SessionGate extends StatefulWidget {
   final bool restore;
-  const SessionGate({super.key, this.restore = true});
+  final bool intro;
+  const SessionGate({super.key, this.restore = true, this.intro = false});
 
   @override
   State<SessionGate> createState() => _SessionGateState();
@@ -60,6 +66,7 @@ class SessionGate extends StatefulWidget {
 
 class _SessionGateState extends State<SessionGate> {
   bool _loading = true;
+  late bool _introVisible = widget.intro;
 
   @override
   void initState() {
@@ -100,7 +107,7 @@ class _SessionGateState extends State<SessionGate> {
         } else {
           child = AppShell(key: ValueKey('shell-${current.userId}'));
         }
-        return AnimatedSwitcher(
+        final gate = AnimatedSwitcher(
           duration: Motion.of(context, const Duration(milliseconds: 420)),
           switchInCurve: Motion.enter,
           switchOutCurve: Curves.easeOut,
@@ -110,6 +117,17 @@ class _SessionGateState extends State<SessionGate> {
           ),
           child: child,
         );
+        // Respect "reduce motion": skip straight to the plain splash/app.
+        if (!_introVisible || Motion.reduced(context)) return gate;
+        return Stack(fit: StackFit.expand, children: [
+          gate,
+          FajrIntro(
+            ready: !_loading,
+            onDone: () {
+              if (mounted) setState(() => _introVisible = false);
+            },
+          ),
+        ]);
       },
     );
   }
