@@ -1,32 +1,17 @@
-import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../core/ai/face_analyzer.dart';
 import '../../core/ai/liveness.dart';
 import '../../core/api/models.dart';
 import '../../design/components.dart';
 import '../../design/motion.dart';
 import '../../design/tokens.dart';
 import '../../design/visuals.dart';
+import 'face_capture_session.dart';
 
-enum FaceScanMode {
-  /// Full challenge (centre, both turns, blink) — used to register a face.
-  enroll,
-
-  /// Centre, one turn, blink — used to confirm it is the account owner.
-  verify,
-
-  /// Centre and blink — scanning a friend/child during assisted check-in.
-  peer,
-}
-
-/// Returns null when the capture is accepted, or an Arabic message explaining why not
-/// (the scan then restarts in place).
-typedef FaceCaptureValidator = Future<String?> Function(FaceCapture capture);
+export 'face_capture_session.dart' show FaceScanMode, FaceCaptureValidator;
 
 /// Opens the guided scan and resolves with the capture, or null if cancelled.
 Future<FaceCapture?> scanFace(
@@ -61,198 +46,59 @@ class FaceScanScreen extends StatefulWidget {
 }
 
 class _FaceScanScreenState extends State<FaceScanScreen> with WidgetsBindingObserver {
-  final _analyzer = FaceAnalyzer();
-  CameraController? _controller;
-  CameraDescription? _camera;
-  late LivenessChallenge _challenge;
-  Timer? _clock;
-  bool _starting = false;
-  bool _busy = false;
-  bool _finishing = false;
-  int _lastFrameMs = 0;
-  String? _fatal; // camera unavailable / permission denied
-  String? _rejection; // validator message
-  int _shake = 0;
+  late final FaceCaptureSession _session = FaceCaptureSession(
+    mode: widget.mode,
+    validator: widget.validator,
+    onCaptured: _onCaptured,
+  )..addListener(_changed);
+
+  bool get _ios => Theme.of(context).platform == TargetPlatform.iOS;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _challenge = _newChallenge();
-    _start();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _session.start(iosFormat: _ios);
+    });
   }
 
-  LivenessChallenge _newChallenge() {
-    final r = math.Random();
-    final turn = r.nextBool() ? LivenessStep.turnLeft : LivenessStep.turnRight;
-    final challenge = switch (widget.mode) {
-      FaceScanMode.enroll => LivenessChallenge(random: r),
-      FaceScanMode.verify => LivenessChallenge(steps: [LivenessStep.center, turn, LivenessStep.blink], timeLimit: const Duration(seconds: 25)),
-      FaceScanMode.peer => LivenessChallenge(steps: const [LivenessStep.center, LivenessStep.blink], timeLimit: const Duration(seconds: 25)),
-    };
-    return challenge..consistencyThreshold = _consistency;
+  void _changed() {
+    if (mounted) setState(() {});
   }
 
-  /// With a learned model the face must stay the same person for the whole challenge.
-  double? get _consistency => _analyzer.spec.learned ? _analyzer.spec.consistency : null;
-
-  Future<void> _start() async {
-    if (_starting || _controller != null) return;
-    _starting = true;
-    try {
-      await _analyzer.loadModels();
-      _challenge.consistencyThreshold = _consistency;
-      final cameras = await availableCameras();
-      if (cameras.isEmpty) throw CameraException('NoCamera', 'no camera');
-      _camera = cameras.firstWhere((c) => c.lensDirection == CameraLensDirection.front, orElse: () => cameras.first);
-      if (!mounted) return;
-      final controller = CameraController(
-        _camera!,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        imageFormatGroup: Theme.of(context).platform == TargetPlatform.iOS ? ImageFormatGroup.bgra8888 : ImageFormatGroup.nv21,
-      );
-      await controller.initialize();
-      if (!mounted) {
-        await controller.dispose();
-        return;
-      }
-      _controller = controller;
-      await controller.startImageStream(_onFrame);
-      if (!mounted) {
-        await _releaseController();
-        return;
-      }
-      _clock?.cancel();
-      _clock = Timer.periodic(const Duration(milliseconds: 100), (_) {
-        if (!mounted) return;
-        setState(() => _challenge.tick(const Duration(milliseconds: 100)));
-      });
-      setState(() {});
-    } on CameraException catch (e) {
-      if (!mounted) return;
-      setState(() => _fatal = e.code.contains('Denied') || e.code.contains('denied')
-          ? 'يحتاج التطبيق إذن الكاميرا الأمامية. فعّله من إعدادات الهاتف ثم عد إلى هنا.'
-          : 'تعذّر تشغيل الكاميرا على هذا الجهاز.');
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _fatal = 'تعذّر تشغيل الكاميرا على هذا الجهاز.');
-    } finally {
-      _starting = false;
-    }
-  }
-
-  Future<void> _releaseController() async {
-    final c = _controller;
-    _controller = null;
-    if (c == null) return;
-    try {
-      if (c.value.isStreamingImages) {
-        await c.stopImageStream();
-      }
-    } catch (_) {}
-    try {
-      await c.dispose();
-    } catch (_) {}
-  }
-
-  Future<void> _onFrame(CameraImage image) async {
-    if (_busy || _finishing || _camera == null || _challenge.phase != LivenessPhase.running) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastFrameMs < 140) return; // ~7 fps keeps low-end phones cool
-    _lastFrameMs = now;
-    _busy = true;
-    try {
-      final orientation = _controller?.value.deviceOrientation ?? DeviceOrientation.portraitUp;
-      final obs = await _analyzer.analyze(image, _camera!, orientation, wantDescriptor: _challenge.wantsDescriptor);
-      if (!mounted) return;
-      final stepChanged = _challenge.onFrame(obs);
-      if (stepChanged) HapticFeedback.selectionClick();
-      if (_analyzer.consecutiveErrors > 15 && _fatal == null) {
-        _fatal = 'تعذّر تحليل صورة الكاميرا على هذا الجهاز.';
-      }
-      setState(() {});
-      if (_challenge.phase == LivenessPhase.success) await _finish();
-    } finally {
-      _busy = false;
-    }
-  }
-
-  Future<void> _finish() async {
-    _finishing = true;
-    final capture = FaceCapture(
-      embedding: _challenge.centroid,
-      livenessScore: _challenge.livenessScore,
-      modelVersion: _analyzer.modelVersion,
-    );
-    final problem = await widget.validator?.call(capture);
-    if (!mounted) return;
-    if (problem != null) {
-      HapticFeedback.heavyImpact();
-      setState(() {
-        _rejection = problem;
-        _shake++;
-        _challenge = _newChallenge();
-        _finishing = false;
-      });
-      return;
-    }
-    HapticFeedback.mediumImpact();
-    setState(() {});
-    await _controller?.stopImageStream().catchError((_) {});
+  Future<void> _onCaptured(FaceCapture capture) async {
     await Future.delayed(Motion.of(context, const Duration(milliseconds: 1100)));
     if (mounted) Navigator.of(context).pop(capture);
-  }
-
-  void _retry() {
-    setState(() {
-      _rejection = null;
-      _challenge = _newChallenge();
-    });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive) {
-      _clock?.cancel();
-      unawaited(_releaseController());
-    } else if (state == AppLifecycleState.resumed && _controller == null && !_starting && _fatal == null) {
-      _challenge = _newChallenge();
-      _start();
+      _session.pause();
+    } else if (state == AppLifecycleState.resumed) {
+      _session.resume(iosFormat: _ios);
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _clock?.cancel();
-    unawaited(_releaseController());
-    _analyzer.dispose();
+    _session.removeListener(_changed);
+    _session.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final c = _controller;
-    final preview = c != null && c.value.isInitialized
-        ? FittedBox(
-            fit: BoxFit.cover,
-            child: SizedBox(
-              // previewSize is landscape; swap for portrait.
-              width: c.value.previewSize?.height ?? 480,
-              height: c.value.previewSize?.width ?? 640,
-              child: CameraPreview(c),
-            ),
-          )
-        : null;
     return FaceScanView(
       title: widget.title,
-      challenge: _challenge,
-      preview: preview,
-      fatal: _fatal,
-      rejection: _rejection,
-      shake: _shake,
-      onRetry: _retry,
+      challenge: _session.challenge,
+      preview: faceCameraPreview(_session.controller),
+      fatal: _session.fatal,
+      rejection: _session.rejection,
+      shake: _session.shake,
+      onRetry: _session.retry,
       onClose: () => Navigator.of(context).maybePop(),
     );
   }

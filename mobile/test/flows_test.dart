@@ -95,7 +95,7 @@ void main() {
     await tapText(tester, 'إضافة مفتاح مرور');
     expect(backend.calls.any((c) => c.startsWith('registerPasskey')), isTrue);
     await tapText(tester, 'ابدأ');
-    expect(find.text('سجّل حضور الفجر'), findsOneWidget);
+    expect(find.text('تحقق الآن'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -144,7 +144,7 @@ void main() {
     backend.loginError = null;
     await enterPin(tester, '2580');
     expect(backend.calls.last, 'login:mohammad.a.4821:2580');
-    expect(find.text('سجّل حضور الفجر'), findsOneWidget);
+    expect(find.text('تحقق الآن'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -157,8 +157,9 @@ void main() {
       fakeServices(backend: FakeBackend(), engine: engine, session: demoSession),
       Scaffold(body: TodayScreen(now: () => DateTime(2026, 12, 11, 4, 40))),
     );
-    expect(find.text('لم تفتح نافذة الفجر بعد'), findsWidgets);
-    expect(find.text('سجّل حضور الفجر'), findsNothing);
+    expect(find.text('يُفتح التسجيل بعد'), findsOneWidget);
+    expect(find.textContaining('الإقامة بعد'), findsOneWidget);
+    expect(find.text('تحقق الآن'), findsNothing);
     expect(engine.calls, isEmpty);
     await unmount(tester);
   });
@@ -168,8 +169,9 @@ void main() {
     final backend = FakeBackend.openNow();
     final engine = FakeEngine();
     await pumpApp(tester, fakeServices(backend: backend, engine: engine, session: demoSession));
-    await tapText(tester, 'سجّل حضور الفجر');
-    expect(find.text('وجدنا المسجد — خطوة أخيرة'), findsOneWidget);
+    await tapText(tester, 'تحقق الآن');
+    // Bluetooth found the mosque: the circle is now the face scan, with no extra tap.
+    expect(find.text('تأكيد بالوجه'), findsOneWidget);
     await tapText(tester, 'تأكيد بالوجه');
     // Saved locally only: must NOT claim server approval or optimistically increment streak (stays 9).
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
@@ -196,7 +198,7 @@ void main() {
     final backend = FakeBackend.openNow();
     final engine = FakeEngine();
     await pumpApp(tester, fakeServices(backend: backend, engine: engine, session: demoSession));
-    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'تحقق الآن');
     await tapText(tester, 'تأكيد بالوجه');
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
 
@@ -214,40 +216,51 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('check-in: nobody nearby → QR fallback; Bluetooth off → guidance', (tester) async {
+  testWidgets('check-in: nobody nearby → GPS takes over on its own → face', (tester) async {
     setPhone(tester);
     final engine = FakeEngine()..outcome = ProbeOutcome.nobody;
     await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
-    await tapText(tester, 'سجّل حضور الفجر');
-    expect(find.text('لم نجد أحداً حولك'), findsOneWidget);
-    await tapText(tester, 'مسح رمز QR');
-    expect(engine.calls, contains('qr'));
-    expect(find.text('وجدنا المسجد — خطوة أخيرة'), findsOneWidget);
-
-    engine.outcome = ProbeOutcome.bluetoothOff;
-    await unmount(tester);
-    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
-    await tapText(tester, 'سجّل حضور الفجر');
-    expect(find.text('شغّل البلوتوث'), findsOneWidget);
+    await tapText(tester, 'تحقق الآن');
+    expect(engine.calls, ['probe', 'gps']);
+    expect(find.text('تأكيد بالوجه'), findsOneWidget);
+    await tapText(tester, 'تأكيد بالوجه');
+    expect(engine.calls, ['probe', 'gps', 'self:${demoSession.mosqueId}:${demoSession.userId}']);
+    expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
     await unmount(tester);
   });
 
-  testWidgets('one phone alone: GPS-only check-in, and a missing fix is explained', (tester) async {
+  testWidgets('check-in: Bluetooth off → GPS; both fail → the button becomes "try again"', (tester) async {
     setPhone(tester);
     final engine = FakeEngine()
-      ..outcome = ProbeOutcome.nobody
+      ..outcome = ProbeOutcome.bluetoothOff
       ..gpsFix = false;
     await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
-    await tapText(tester, 'سجّل حضور الفجر');
-    await tapText(tester, 'لا أحد معي — سجّل بموقعي (GPS)');
-    expect(find.text('لم نجد أحداً حولك'), findsOneWidget);
-    expect(find.textContaining('تعذّر تحديد موقعك'), findsOneWidget);
+    await tapText(tester, 'تحقق الآن');
+    expect(engine.calls, ['probe', 'gps']);
+    expect(find.text('تعذّر التحقق'), findsOneWidget);
+    expect(find.text('البلوتوث مطفأ ولم يتوفر موقعك'), findsOneWidget);
+    expect(find.text('تأكيد بالوجه'), findsNothing);
 
     engine.gpsFix = true;
-    await tapText(tester, 'لا أحد معي — سجّل بموقعي (GPS)');
-    expect(find.text('موقعك داخل المسجد — خطوة أخيرة'), findsOneWidget);
+    await tapText(tester, 'أعد المحاولة');
+    expect(engine.calls, ['probe', 'gps', 'probe', 'gps']);
+    expect(find.text('تأكيد بالوجه'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('check-in by a friend\'s QR inside the circle', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine()..outcome = ProbeOutcome.nobody;
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
+    await tapText(tester, 'رمز QR');
+    expect(find.text('وجّه الكاميرا لرمز صديقك'), findsOneWidget);
+    await tapText(tester, 'اعرض رمزي');
+    expect(find.text('رمزي'), findsOneWidget);
+    await tapText(tester, 'امسح رمز صديق');
+    await tapText(tester, 'محاكاة مسح الرمز');
+    expect(engine.calls, ['qr']);
     await tapText(tester, 'تأكيد بالوجه');
-    expect(engine.calls, ['probe', 'gps', 'gps', 'self:${demoSession.mosqueId}:${demoSession.userId}']);
+    expect(engine.calls, ['qr', 'self:${demoSession.mosqueId}:${demoSession.userId}']);
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
     await unmount(tester);
   });
@@ -256,9 +269,10 @@ void main() {
     setPhone(tester);
     final engine = FakeEngine()..ownFaceProblem = 'الوجه لا يطابق صاحب الحساب';
     await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: demoSession));
-    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'تحقق الآن');
     await tapText(tester, 'تأكيد بالوجه');
     expect(engine.calls, ['probe']);
+    expect(find.text('الوجه لا يطابق صاحب الحساب'), findsOneWidget);
     expect(find.text('حُفظ حضورك على الهاتف'), findsNothing);
     expect(find.text('تم اعتماد حضورك!'), findsNothing);
     await unmount(tester);
@@ -420,7 +434,7 @@ void main() {
     await pumpApp(tester, fakeServices(backend: backend, engine: engine, session: demoSession));
     expect(tester.takeException(), isNull);
 
-    await tapText(tester, 'سجّل حضور الفجر');
+    await tapText(tester, 'تحقق الآن');
     await tapText(tester, 'تأكيد بالوجه');
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
     expect(tester.takeException(), isNull);

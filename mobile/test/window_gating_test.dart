@@ -24,11 +24,11 @@ void main() {
     await tester.pumpWidget(FajrApp(services: fakeServices(backend: _closed(), engine: engine, session: demoSession), restoreSession: false));
     // Every frame from the very first one is checked, not only the settled screen.
     for (var i = 0; i < 20; i++) {
-      expect(find.text('سجّل حضور الفجر'), findsNothing);
+      expect(find.text('تحقق الآن'), findsNothing);
       await tester.pump(const Duration(milliseconds: 50));
     }
     await settle(tester);
-    expect(find.text('سجّل حضور الفجر'), findsNothing);
+    expect(find.text('تحقق الآن'), findsNothing);
     expect(find.text('رمز QR'), findsNothing);
     expect(find.text('سجّل لصديق'), findsNothing);
     expect(engine.calls, isNot(contains('probe')));
@@ -40,7 +40,7 @@ void main() {
     final engine = FakeEngine();
     await pumpApp(tester, fakeServices(backend: FakeBackend(scheduleOverride: const []), engine: engine, session: demoSession));
     await settle(tester);
-    expect(find.text('سجّل حضور الفجر'), findsNothing);
+    expect(find.text('تحقق الآن'), findsNothing);
     expect(find.text('التسجيل غير متاح الآن'), findsOneWidget);
     expect(find.text('رمز QR'), findsNothing);
     await unmount(tester);
@@ -50,7 +50,7 @@ void main() {
     setPhone(tester);
     await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: FakeEngine(), session: demoSession));
     await settle(tester);
-    expect(find.text('سجّل حضور الفجر'), findsOneWidget);
+    expect(find.text('تحقق الآن'), findsOneWidget);
     expect(find.text('رمز QR'), findsOneWidget);
     await unmount(tester);
   });

@@ -275,4 +275,34 @@ class LivenessChallenge {
       LivenessStep.blink => 'الآن، ارمش بعينيك',
     };
   }
+
+  /// Two or three words for the line under the scan circle (the circle itself shows the rest).
+  String get shortInstruction {
+    if (phase == LivenessPhase.success) return 'تم';
+    if (phase == LivenessPhase.timeout) return 'انتهى الوقت';
+    switch (issue) {
+      case FaceIssue.noFace:
+        return 'ضع وجهك في الدائرة';
+      case FaceIssue.multipleFaces:
+        return 'وجه واحد فقط';
+      case FaceIssue.tooFar:
+        return 'اقترب قليلاً';
+      case FaceIssue.tooClose:
+        return 'ابتعد قليلاً';
+      case FaceIssue.offCenter:
+        return 'توسّط الدائرة';
+      case FaceIssue.notFacing:
+        return 'انظر للكاميرا';
+      case FaceIssue.identityChanged:
+        return 'وجه واحد من البداية';
+      case FaceIssue.none:
+        break;
+    }
+    return switch (steps[_stepIndex]) {
+      LivenessStep.center => 'اثبت لحظة',
+      LivenessStep.turnLeft => 'دُر لليسار',
+      LivenessStep.turnRight => 'دُر لليمين',
+      LivenessStep.blink => 'ارمش',
+    };
+  }
 }
