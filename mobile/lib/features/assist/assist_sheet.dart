@@ -31,10 +31,26 @@ class _AssistSheetState extends State<AssistSheet> {
   bool _saved = false;
   String? _error;
 
+  /// The phone's own decision on the last scanned face (set inside the scan validator).
+  PeerVerdict? _verdict;
+
+  /// A regular member vouches for a friend only while they themselves were checked in today:
+  /// the server only counts witnesses who are present.
+  bool? _selfPresent;
+
   @override
   void initState() {
     super.initState();
     _query('');
+    _loadSelfPresence();
+  }
+
+  Future<void> _loadSelfPresence() async {
+    final s = context.services;
+    final session = s.session.session;
+    if (session == null) return;
+    final present = session.isSupervisor || await s.checkin.checkedInToday(session.userId);
+    if (mounted) setState(() => _selfPresent = present);
   }
 
   @override
@@ -51,11 +67,11 @@ class _AssistSheetState extends State<AssistSheet> {
     if (mounted) setState(() => _results = rows);
   }
 
-  Future<void> _save(FaceCapture face) async {
+  Future<void> _save(FaceCapture face, PeerVerdict verdict) async {
     final s = context.services;
     final session = s.session.session;
     final target = _selected;
-    if (session == null || target == null) return;
+    if (session == null || target == null || verdict.isBlocked) return;
     setState(() {
       _saving = true;
       _error = null;
@@ -72,7 +88,7 @@ class _AssistSheetState extends State<AssistSheet> {
       widget.onSaved();
       if (!mounted) return;
       setState(() => _saved = true);
-      await Future.delayed(Motion.of(context, const Duration(milliseconds: 1200)));
+      await Future.delayed(Motion.of(context, const Duration(milliseconds: 1600)));
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
       if (mounted) setState(() => _error = 'تعذّر الحفظ على الهاتف — حاول مرة أخرى');
@@ -83,13 +99,34 @@ class _AssistSheetState extends State<AssistSheet> {
 
   Future<void> _withFace() async {
     final s = context.services;
+    final session = s.session.session;
+    final target = _selected;
+    if (session == null || target == null) return;
+    _verdict = null;
+    setState(() => _error = null);
     final capture = await s.scanFace(
       context,
       mode: FaceScanMode.peer,
-      title: 'وجه ${_selected!.name}',
-      validator: s.checkin.validatePeerFace,
+      title: 'وجه ${target.name}',
+      // The face is checked on the phone, offline, before anything is saved.
+      validator: (c) async {
+        final v = await s.checkin.verifyPeerFace(
+          target: target,
+          capture: c,
+          recorderId: session.userId,
+          asSupervisor: session.isSupervisor,
+        );
+        _verdict = v;
+        return v.isBlocked ? v.message : null;
+      },
     );
-    if (capture != null && mounted) await _save(capture);
+    final verdict = _verdict;
+    if (!mounted) return;
+    if (capture == null || verdict == null || verdict.isBlocked) {
+      if (verdict?.message != null) setState(() => _error = verdict!.message);
+      return;
+    }
+    await _save(capture, verdict);
   }
 
   @override
@@ -98,6 +135,7 @@ class _AssistSheetState extends State<AssistSheet> {
     final t = Theme.of(context).textTheme;
 
     if (_saved) {
+      final verified = _verdict?.kind == PeerVerdictKind.verified;
       return Padding(
         padding: const EdgeInsets.all(Gap.xl),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -105,14 +143,24 @@ class _AssistSheetState extends State<AssistSheet> {
             child: Container(
               width: 80,
               height: 80,
-              decoration: BoxDecoration(color: p.successSoft, shape: BoxShape.circle),
-              child: Icon(Icons.check_rounded, size: 44, color: p.success),
+              decoration: BoxDecoration(color: verified ? p.successSoft : p.accentSoft, shape: BoxShape.circle),
+              child: Icon(
+                verified ? Icons.verified_rounded : Icons.hourglass_top_rounded,
+                size: 44,
+                color: verified ? p.success : p.accentText,
+              ),
             ),
           ),
           const SizedBox(height: Gap.md),
-          Text('جزاك الله خيراً!', style: t.headlineSmall),
+          Text(verified ? 'تم التحقق من وجه ${_selected!.name}' : 'حُفظ بانتظار تأكيد مشرف آخر', style: t.headlineSmall, textAlign: TextAlign.center),
           const SizedBox(height: 4),
-          Text('سُجّل حضور ${_selected!.name}', style: t.bodyMedium),
+          Text(
+            verified
+                ? 'سُجّل حضوره على هاتفك، وتُضاف النقاط عند المزامنة. جزاك الله خيراً!'
+                : '${_selected!.name} لم يسجّل وجهه، فلا يُعتمد حضوره حتى يؤكده مشرف آخر حاضر.',
+            style: t.bodyMedium,
+            textAlign: TextAlign.center,
+          ),
           const SizedBox(height: Gap.lg),
         ]),
       );
@@ -141,6 +189,14 @@ class _AssistSheetState extends State<AssistSheet> {
         Text('سجّل لصديق', style: t.headlineSmall),
         const SizedBox(height: 4),
         Text('لطفل أو صديق ليس معه هاتف. تُحفظ على هاتفك وتُرسل لاحقاً.', style: t.bodyMedium),
+        if (_selfPresent == false) ...[
+          const SizedBox(height: Gap.md),
+          EmptyState(
+            icon: Icons.how_to_reg_rounded,
+            title: 'سجّل حضورك أنت أولاً',
+            message: 'لا يُحتسب حضور صديقك إلا إذا كنت أنت حاضراً في المسجد.',
+          ),
+        ] else ...[
         const SizedBox(height: Gap.md),
         FajrTextField(controller: _search, label: 'ابحث بالاسم', icon: Icons.search_rounded, onChanged: _query),
         const SizedBox(height: Gap.md),
@@ -189,6 +245,7 @@ class _AssistSheetState extends State<AssistSheet> {
                   },
                 ),
         ),
+        ],
       ],
     );
   }
@@ -210,7 +267,7 @@ class _AssistSheetState extends State<AssistSheet> {
         const SizedBox(height: Gap.lg),
         Text(
           r.hasBiometric
-              ? 'وجّه الكاميرا إلى وجه ${r.name} — لا تُحفظ أي صورة.'
+              ? 'وجّه الكاميرا إلى وجه ${r.name}. يتحقق الهاتف من وجهه قبل الحفظ — لا تُحفظ أي صورة.'
               : 'وجّه الكاميرا إلى وجه ${r.name}. لم يسجّل وجهه بعد، فيُرسل التسجيل لتأكيد مشرف آخر.',
           style: t.bodyMedium,
         ),

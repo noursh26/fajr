@@ -5,6 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../ai/face_guard.dart';
+import '../ai/face_guard_store.dart';
 import '../../app/checkin_engine.dart';
 import '../crypto/ble_token_service.dart';
 import '../sync/offline_outbox_service.dart';
@@ -213,6 +215,13 @@ class HttpFajrBackend implements FajrBackend {
             .map((e) => OfflineRosterStudent.fromJson((e as Map).cast<String, dynamic>()))
             .toList();
         await _outbox.cacheMosqueRoster(roster);
+        if (data['face_guard'] is Map) {
+          try {
+            await FaceGuardStore.save(FaceGuardPack.fromJson((data['face_guard'] as Map).cast<String, dynamic>()));
+          } catch (_) {
+            // Without a fresh pack the phone refuses friend check-ins it cannot verify.
+          }
+        }
         if (data['fajr_schedule_30d'] is List) {
           await _storage.write(key: _scheduleKey, value: jsonEncode(data['fajr_schedule_30d']));
         }
@@ -263,12 +272,14 @@ class HttpFajrBackend implements FajrBackend {
     _session = null;
     _dio.options.headers.remove('Authorization');
     _outbox.clearAuthToken();
+    await FaceGuardStore.clear();
   }
 
   @override
   Future<void> deleteAccount() => _guard(() async {
         await _dio.delete('/account');
         await _storage.deleteAll();
+        await FaceGuardStore.clear();
         _session = null;
         _dio.options.headers.remove('Authorization');
         _outbox.clearAuthToken();

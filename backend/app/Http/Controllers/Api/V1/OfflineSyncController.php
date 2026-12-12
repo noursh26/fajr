@@ -12,6 +12,7 @@ use App\Models\StreakFreeze;
 use App\Models\StreakState;
 use App\Models\User;
 use App\Services\CryptoEnvelopeService;
+use App\Services\FaceGuardService;
 use App\Services\PostQuantumAuditService;
 use App\Services\PrayerTimeService;
 use App\Services\ZeroTrustConsensusService;
@@ -29,6 +30,7 @@ class OfflineSyncController extends Controller
         private readonly CryptoEnvelopeService $crypto,
         private readonly ZeroTrustConsensusService $consensus,
         private readonly PostQuantumAuditService $audit,
+        private readonly FaceGuardService $faceGuard,
     ) {}
 
     /**
@@ -109,6 +111,8 @@ class OfflineSyncController extends Controller
             'ble_slot_seconds' => CryptoEnvelopeService::BLE_SLOT_SECONDS,
             'ble_magic_hex' => CryptoEnvelopeService::BLE_MAGIC_HEX,
             'ble_ephemeral_seed' => $bleSeedHex,
+            // Day-keyed, transformed face templates so a friend's face can be checked offline.
+            'face_guard' => $this->faceGuard->packFor($mosque),
             'test_mode' => [
                 'active' => $mosque->isTestModeActive(),
                 'until_utc_ms' => $mosque->isTestModeActive() ? $mosque->test_mode_until->getTimestampMs() : null,
@@ -254,7 +258,11 @@ class OfflineSyncController extends Controller
             $touchedDates[$fajrDate] = true;
 
             $rejectionReason = null;
-            if (! empty($sc['is_mock_location'])) {
+            if ($this->captureTimeIsImpossible($gpsUtc) || $this->captureTimeIsImpossible($monoUtc)) {
+                // A capture "from the future" (or from long ago) is forged: a phone cannot have
+                // recorded tomorrow's Fajr today, whatever its own clock says.
+                $rejectionReason = 'capture_time_invalid';
+            } elseif (! empty($sc['is_mock_location'])) {
                 $rejectionReason = 'mock_location_detected';
             } elseif ($clockDriftSec > 180) {
                 $rejectionReason = 'offline_clock_tampering';
@@ -366,6 +374,10 @@ class OfflineSyncController extends Controller
             }
 
             $capUtc = CarbonImmutable::createFromTimestampMsUTC((int) $item['captured_at_utc_ms']);
+            if ($this->captureTimeIsImpossible($capUtc)) {
+                $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'capture_time_invalid'];
+                continue;
+            }
             $eval = $this->prayerTimes->evaluateTimestamp($mosque, $capUtc, (int) $campaign->checkin_window_minutes);
             $fajrDate = $eval['fajr_date'];
             $touchedDates[$fajrDate] = true;
@@ -437,6 +449,11 @@ class OfflineSyncController extends Controller
                     $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'peer_face_mismatch'];
                     continue;
                 }
+                if ($probeCheck['matched']
+                    && $this->crypto->isAmbiguousPeerMatch($mosque->id, $actor, $targetStudent, $probeVec, (float) $probeCheck['similarity'])) {
+                    $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'peer_face_ambiguous'];
+                    continue;
+                }
 
                 $hasLiveFaceMatch = $probeCheck['matched'];
                 $faceSimilarity = $probeCheck['similarity'];
@@ -476,7 +493,7 @@ class OfflineSyncController extends Controller
                 ],
                 [
                     'witness_trust_snapshot' => $actor->effectiveTrustScore(),
-                    'witness_is_absolute' => $actor->is_absolute_trusted,
+                    'witness_is_absolute' => (bool) $actor->is_absolute_trusted,
                     'has_live_face_match' => $hasLiveFaceMatch,
                     'face_similarity' => $faceSimilarity,
                     'face_probe_hash' => $faceProbeHash,
@@ -627,5 +644,13 @@ class OfflineSyncController extends Controller
         }
 
         return true;
+    }
+
+    /** Records can sync days later, but never before they could have happened. */
+    private function captureTimeIsImpossible(CarbonImmutable $capturedUtc): bool
+    {
+        $now = now()->utc();
+
+        return $capturedUtc->greaterThan($now->addMinutes(5)) || $capturedUtc->lessThan($now->subDays(14));
     }
 }

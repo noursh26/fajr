@@ -398,6 +398,9 @@ class AuthController extends Controller
     {
         /** @var User $actor */
         $actor = $request->user();
+        // Naming a person from a photo (and returning their sign-in code) is for supervisors
+        // only: a member could otherwise point the camera at anyone and learn who they are.
+        abort_unless(in_array($actor->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true), 403, 'هذه الميزة للمشرفين فقط.');
 
         $validated = $request->validate([
             'face_embedding' => ['required', 'array', 'min:64', 'max:512'],

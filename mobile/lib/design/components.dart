@@ -47,6 +47,14 @@ class FajrButton extends StatelessWidget {
     };
     final height = compact ? 44.0 : 56.0;
     final busy = loading || success;
+    // Disabled: the same colours, mixed with the page instead of faded, so the button stays
+    // solid (opaque) over photos and stays readable.
+    final disabled = onPressed == null && !busy;
+    final plain = style == FajrButtonStyle.plain;
+    final solidBg = plain
+        ? bg
+        : Color.alphaBlend(disabled ? bg.withValues(alpha: bg.a * 0.5) : bg, p.surface);
+    final solidFg = disabled && !plain ? Color.alphaBlend(fg.withValues(alpha: 0.6), solidBg) : fg;
 
     Widget content;
     if (loading) {
@@ -63,13 +71,13 @@ class FajrButton extends StatelessWidget {
         key: ValueKey(label),
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[Icon(icon, color: fg, size: compact ? 20 : 22), const SizedBox(width: 8)],
+          if (icon != null) ...[Icon(icon, color: solidFg, size: compact ? 20 : 22), const SizedBox(width: 8)],
           Flexible(
             child: Text(
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontFamily: 'NotoSansArabic', fontFamilyFallback: const ['Roboto'], fontSize: compact ? 15 : 17, fontWeight: FontWeight.w700, color: fg, height: 1.2),
+              style: TextStyle(fontFamily: 'NotoSansArabic', fontFamilyFallback: const ['Roboto'], fontSize: compact ? 15 : 17, fontWeight: FontWeight.w700, color: solidFg, height: 1.2),
             ),
           ),
         ],
@@ -80,13 +88,14 @@ class FajrButton extends StatelessWidget {
       onTap: busy ? null : onPressed,
       semanticLabel: label,
       haptic: style != FajrButtonStyle.plain,
+      dimWhenDisabled: style == FajrButtonStyle.plain,
       child: AnimatedContainer(
         duration: Motion.of(context, Motion.medium),
         curve: Motion.enter,
         height: height,
         width: expand ? double.infinity : null,
         padding: EdgeInsets.symmetric(horizontal: compact ? 18 : 24),
-        decoration: ShapeDecoration(color: bg, shape: const StadiumBorder()),
+        decoration: ShapeDecoration(color: solidBg, shape: const StadiumBorder()),
         alignment: Alignment.center,
         child: SwapTransition(child: content),
       ),

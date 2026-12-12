@@ -83,4 +83,33 @@ class AssistFaceOnlyTest extends TestCase
         $codes = collect($this->actingAs($supervisor, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertOk()->json('mosque_roster'))->pluck('short_code');
         $this->assertTrue($codes->filter()->isNotEmpty());
     }
+
+    public function test_a_capture_time_in_the_future_is_refused(): void
+    {
+        $me = $this->user('أنا');
+        $friend = $this->user('صديقي');
+        $tomorrow = now($this->mosque->timezone)->addDay()->toDateString();
+        $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $tomorrow, 30)['adhan_utc']->addMinutes(5);
+
+        $res = $this->actingAs($me, 'sanctum')->postJson('/api/v1/sync/outbox', [
+            'assisted_checkins' => [['student_id' => $friend->id, 'captured_at_utc_ms' => $ts->getTimestampMs(), 'face_probe_vector' => array_fill(0, 64, 0.1), 'face_liveness_score' => 0.95]],
+            'self_checkin' => [
+                'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'gps_utc_ms' => $ts->getTimestampMs(),
+                'monotonic_utc_ms' => $ts->getTimestampMs(), 'primary_method' => 'gps_only',
+            ],
+        ])->assertOk();
+
+        $this->assertSame('capture_time_invalid', $res->json('assisted_checkins.0.reason'));
+        $this->assertSame('rejected', $res->json('self_checkin.status'));
+        $this->assertSame(0, Checkin::where('status', '!=', 'rejected')->count());
+    }
+
+    public function test_a_member_cannot_identify_people_by_face(): void
+    {
+        $student = $this->user('طالب');
+        $face = array_map(fn ($i) => round(sin(($i + 1) * 0.41) / 6.0, 6), range(0, 127));
+        $this->actingAs($student, 'sanctum')
+            ->postJson('/api/v1/auth/identify-face', ['face_embedding' => $face, 'liveness_score' => 0.9])
+            ->assertForbidden();
+    }
 }

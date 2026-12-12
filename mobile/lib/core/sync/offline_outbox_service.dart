@@ -156,6 +156,8 @@ class OfflineOutboxService {
         return 'صديقك لم يسجّل وجهه بعد — يسجّل حضوره بنفسه أو عبر المشرف.';
       case 'peer_face_mismatch':
         return 'الوجه لم يطابق وجه الصديق المسجّل.';
+      case 'peer_face_ambiguous':
+        return 'الوجه يشبه أكثر من عضو، فلم يُعتمد.';
       default:
         if (reason != null && reason.trim().isNotEmpty && !reason.contains('_')) {
           return reason.trim();
