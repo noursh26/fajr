@@ -1,0 +1,123 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Campaign;
+use App\Models\Checkin;
+use App\Models\Mosque;
+use App\Models\User;
+use App\Services\PrayerTimeService;
+use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+
+/**
+ * A worshipper alone in the mosque with one phone (no Bluetooth peer, no QR) can still
+ * check in by GPS. The hard gates still apply; absolute trust / test mode approve at once,
+ * everyone else waits for a supervisor instead of being rejected.
+ */
+class GpsOnlyCheckinTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Campaign $campaign;
+
+    private Mosque $mosque;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->campaign = Campaign::create([
+            'name' => 'حملة', 'slug' => 'gps-only', 'starts_at' => now()->subDay()->toDateString(),
+            'ends_at' => now()->addDays(30)->toDateString(), 'points_base' => 10, 'points_early' => 5,
+            'quorum_min_devices' => 3, 'checkin_window_minutes' => 30, 'status' => 'active',
+        ]);
+        $this->mosque = Mosque::create([
+            'name' => 'مسجد', 'city' => 'عمّان', 'country' => 'JO', 'latitude' => 31.9539, 'longitude' => 35.9106,
+            'geofence_radius_m' => 100, 'timezone' => 'Asia/Amman', 'calc_method' => 'JORDAN',
+            'iqamah_offset_min' => 20, 'status' => 'active',
+        ]);
+    }
+
+    private function user(string $name, string $role = User::ROLE_STUDENT, float $trust = 0.10, bool $absolute = false): User
+    {
+        return User::create([
+            'name' => $name, 'username' => 'u_'.bin2hex(random_bytes(4)), 'role' => $role,
+            'mosque_id' => $this->mosque->id, 'pin_hash' => Hash::make('1234'), 'age_group' => User::AGE_HIGH,
+            'trust_score' => $trust, 'is_absolute_trusted' => $absolute, 'status' => 'active',
+        ]);
+    }
+
+    private function fajrTs(): CarbonImmutable
+    {
+        $today = now($this->mosque->timezone)->toDateString();
+
+        return app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(8);
+    }
+
+    private function gpsOnly(User $u, CarbonImmutable $ts, float $lat = 31.9539, float $lng = 35.9106): array
+    {
+        $ms = $ts->getTimestampMs();
+
+        return $this->actingAs($u, 'sanctum')->postJson('/api/v1/sync/outbox', [
+            'self_checkin' => [
+                'gps_lat' => $lat, 'gps_lng' => $lng, 'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
+                'self_face_liveness_score' => 0.95, 'primary_method' => 'gps_only',
+            ],
+        ])->assertOk()->json();
+    }
+
+    public function test_absolute_trusted_user_alone_is_approved_by_gps(): void
+    {
+        $u = $this->user('موثوق', User::ROLE_COORDINATOR, 1.0, true);
+        $this->gpsOnly($u, $this->fajrTs());
+
+        $c = Checkin::where('student_id', $u->id)->firstOrFail();
+        $this->assertSame(Checkin::STATUS_APPROVED, $c->status);
+        $this->assertSame('gps_only', $c->primary_method);
+    }
+
+    public function test_ordinary_user_goes_to_review_and_a_present_supervisor_can_approve(): void
+    {
+        $kid = $this->user('طالب', User::ROLE_STUDENT, 0.10);
+        $this->gpsOnly($kid, $this->fajrTs());
+
+        $c = Checkin::where('student_id', $kid->id)->firstOrFail();
+        $this->assertSame(Checkin::STATUS_PENDING_REVIEW, $c->status);
+        $this->assertNull($c->rejection_reason);
+
+        $sup = $this->user('مشرف', User::ROLE_COORDINATOR, 1.0);
+        Checkin::create([
+            'campaign_id' => $this->campaign->id, 'student_id' => $sup->id, 'mosque_id' => $this->mosque->id,
+            'checked_in_mosque_id' => $this->mosque->id, 'fajr_date' => $c->fajr_date,
+            'primary_method' => 'ble_mesh', 'status' => Checkin::STATUS_APPROVED,
+        ]);
+        $this->actingAs($sup, 'sanctum')->postJson('/api/v1/supervisor/co-sign', ['checkin_id' => $c->id])
+            ->assertOk()->assertJsonPath('status', 'approved');
+    }
+
+    public function test_gps_only_still_enforces_the_geofence(): void
+    {
+        $u = $this->user('موثوق بعيد', User::ROLE_COORDINATOR, 1.0, true);
+        $this->gpsOnly($u, $this->fajrTs(), 31.9700, 35.9300);
+
+        $c = Checkin::where('student_id', $u->id)->firstOrFail();
+        $this->assertSame(Checkin::STATUS_REJECTED, $c->status);
+        $this->assertSame('outside_mosque_geofence', $c->rejection_reason);
+    }
+
+    public function test_gps_only_in_test_mode_is_approved_and_flagged(): void
+    {
+        $admin = $this->user('مدير', User::ROLE_SUPER_ADMIN, 1.0, true);
+        $admin->update(['email' => 'a@example.test', 'password' => 'AdminPass-123456']);
+        $this->actingAs($admin, 'sanctum')->postJson("/api/v1/admin/mosques/{$this->mosque->id}/test-mode", ['minutes' => 30])->assertOk();
+
+        $kid = $this->user('طالب يجرّب', User::ROLE_STUDENT, 0.10);
+        $this->gpsOnly($kid, CarbonImmutable::now()->addMinute());
+
+        $c = Checkin::where('student_id', $kid->id)->firstOrFail();
+        $this->assertSame(Checkin::STATUS_APPROVED, $c->status);
+        $this->assertTrue((bool) $c->is_test);
+    }
+}

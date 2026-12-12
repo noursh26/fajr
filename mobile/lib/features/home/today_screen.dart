@@ -21,6 +21,7 @@ import 'tiers.dart';
 enum CheckinStage {
   idle,
   scanning,
+  locating,
   bluetoothOff,
   qrFallback,
   face,
@@ -49,6 +50,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   List<FajrDayWindow> _schedule = const [];
   Timer? _ticker;
   String? _faceError;
+  String? _gpsError;
+  bool _viaGps = false;
   String? _rejectionReason;
   bool _celebrate = false;
 
@@ -263,6 +266,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     setState(() {
       _stage = CheckinStage.scanning;
       _faceError = null;
+      _gpsError = null;
+      _viaGps = false;
       _rejectionReason = null;
     });
     final outcome = await s.checkin.probe(mosqueId: session.mosqueId, userId: session.userId);
@@ -277,6 +282,31 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     if (outcome == ProbeOutcome.nearby) HapticFeedback.lightImpact();
   }
 
+  /// One phone alone in the mosque: no Bluetooth peer and no QR to scan. The GPS fix alone
+  /// is sent; the server approves it at once only for absolutely-trusted accounts or in test
+  /// mode, and queues everyone else for a supervisor instead of rejecting them.
+  Future<void> _checkinByGps() async {
+    if (!_canCheckIn) return;
+    final back = _stage;
+    setState(() {
+      _stage = CheckinStage.locating;
+      _gpsError = null;
+    });
+    final ok = await context.services.checkin.prepareGpsOnly();
+    if (!mounted) return;
+    setState(() {
+      if (ok) {
+        _viaGps = true;
+        _faceError = null;
+        _stage = CheckinStage.face;
+      } else {
+        _stage = back;
+        _gpsError = 'تعذّر تحديد موقعك — فعّل خدمة الموقع (GPS) واسمح للتطبيق بالوصول إليه، واقترب من نافذة أو باب المسجد ثم حاول مجدداً.';
+      }
+    });
+    if (ok) HapticFeedback.lightImpact();
+  }
+
   Future<void> _scanPeerQr() async {
     final s = context.services;
     final session = s.session.session ?? _session;
@@ -286,7 +316,10 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     s.checkin.addPeerSighting(sighting);
     HapticFeedback.lightImpact();
     if (_canCheckIn) {
-      setState(() => _stage = CheckinStage.face);
+      setState(() {
+        _viaGps = false;
+        _stage = CheckinStage.face;
+      });
     }
   }
 
@@ -544,6 +577,14 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           const SizedBox(height: 2),
           Text('نبحث عن هواتف المصلين حولك عبر البلوتوث', style: t.bodySmall, textAlign: TextAlign.center),
         ]);
+      case CheckinStage.locating:
+        return Column(children: [
+          StateGlyph(state: GlyphState.searching, color: p.accent, size: 120),
+          const SizedBox(height: Gap.md),
+          Text('نحدّد موقعك عبر GPS…', style: t.titleMedium),
+          const SizedBox(height: 2),
+          Text('قد يستغرق ذلك حتى ١٥ ثانية داخل المسجد', style: t.bodySmall, textAlign: TextAlign.center),
+        ]);
       case CheckinStage.bluetoothOff:
         return _StageSection(
           glyph: GlyphState.bluetoothOff,
@@ -555,6 +596,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           onAction: _startCheckin,
           secondary: 'أكمل بمسح رمز QR',
           onSecondary: () => setState(() => _stage = CheckinStage.qrFallback),
+          tertiary: 'لا أحد معي — سجّل بموقعي (GPS)',
+          onTertiary: _checkinByGps,
+          error: _gpsError,
         );
       case CheckinStage.qrFallback:
         return _StageSection(
@@ -567,14 +611,20 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           onAction: _scanPeerQr,
           secondary: 'ابحث مرة أخرى',
           onSecondary: _startCheckin,
+          tertiary: 'لا أحد معي — سجّل بموقعي (GPS)',
+          onTertiary: _checkinByGps,
+          error: _gpsError,
         );
       case CheckinStage.face:
         return _StageSection(
           glyph: GlyphState.face,
           icon: Icons.face_retouching_natural_rounded,
           color: p.success,
-          title: 'وجدنا المسجد — خطوة أخيرة',
-          message: _faceError ?? 'أكّد أنك أنت بمسح سريع للوجه (بدون حفظ أي صورة).',
+          title: _viaGps ? 'موقعك داخل المسجد — خطوة أخيرة' : 'وجدنا المسجد — خطوة أخيرة',
+          message: _faceError ??
+              (_viaGps
+                  ? 'أكّد أنك أنت بمسح سريع للوجه. التسجيل بالموقع وحده يُعتمد فوراً لأصحاب الثقة المطلقة وفي وضع الاختبار، ولغيرهم يُرسل لمراجعة المشرف.'
+                  : 'أكّد أنك أنت بمسح سريع للوجه (بدون حفظ أي صورة).'),
           action: 'تأكيد بالوجه',
           onAction: _confirmFace,
         );
@@ -653,6 +703,9 @@ class _StageSection extends StatelessWidget {
   final VoidCallback onAction;
   final String? secondary;
   final VoidCallback? onSecondary;
+  final String? tertiary;
+  final VoidCallback? onTertiary;
+  final String? error;
 
   const _StageSection({
     required this.glyph,
@@ -664,6 +717,9 @@ class _StageSection extends StatelessWidget {
     required this.onAction,
     this.secondary,
     this.onSecondary,
+    this.tertiary,
+    this.onTertiary,
+    this.error,
   });
 
   @override
@@ -677,11 +733,20 @@ class _StageSection extends StatelessWidget {
       ]),
       const SizedBox(height: Gap.xs),
       Text(message, style: t.bodyMedium),
+      if (error != null) ...[
+        const SizedBox(height: Gap.xs),
+        Text(error!, style: t.bodySmall?.copyWith(color: FajrPalette.of(context).danger)),
+      ],
       const SizedBox(height: Gap.md),
       FajrButton(label: action, onPressed: onAction),
       if (secondary != null) ...[
         const SizedBox(height: Gap.xs),
         Center(child: FajrButton.plain(label: secondary!, onPressed: onSecondary)),
+      ],
+      if (tertiary != null) ...[
+        Center(
+          child: FajrButton.plain(label: tertiary!, icon: Icons.my_location_rounded, onPressed: onTertiary),
+        ),
       ],
     ]);
   }

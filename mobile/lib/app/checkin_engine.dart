@@ -51,6 +51,11 @@ abstract class CheckinEngine {
   /// Adds a sighting obtained from a peer's QR code (fallback when BLE finds nobody).
   void addPeerSighting(CapturedBleSighting sighting);
 
+  /// Last resort when no peer is around (one phone in the mosque): records the check-in on
+  /// the door GPS fix alone. Returns false when no location fix could be taken.
+  /// The server still enforces geofence, time window, clock drift and mock-location gates.
+  Future<bool> prepareGpsOnly();
+
   Future<void> saveSelfCheckin({required int mosqueId, required int userId, required double liveness});
 
   Future<void> saveAssisted({
@@ -99,6 +104,7 @@ class DeviceCheckinEngine implements CheckinEngine {
   DoorGpsLock? _gps;
   List<CapturedBleSighting> _sightings = const [];
   bool _usedQr = false;
+  bool _usedGpsOnly = false;
   int? _activeUserId;
 
   DeviceCheckinEngine({required this.crypto, required this.clock, required this.mesh, required this.outbox});
@@ -135,6 +141,7 @@ class DeviceCheckinEngine implements CheckinEngine {
   @override
   Future<ProbeOutcome> probe({required int mosqueId, required int userId}) async {
     _usedQr = false;
+    _usedGpsOnly = false;
     if (!await mesh.ensureBluetoothEnabled()) return ProbeOutcome.bluetoothOff;
 
     // Request location permission sequentially after BLE permissions settle:
@@ -157,6 +164,21 @@ class DeviceCheckinEngine implements CheckinEngine {
   void addPeerSighting(CapturedBleSighting sighting) {
     _sightings = [..._sightings, sighting];
     _usedQr = true;
+    _usedGpsOnly = false;
+  }
+
+  @override
+  Future<bool> prepareGpsOnly() async {
+    if (!await clock.ensureLocationPermission()) return false;
+    // Indoors before dawn a satellite fix can take a while: wait longer than the BLE path.
+    final gps = await clock.captureDoorGpsPreLock(timeout: const Duration(seconds: 15)).catchError((_) => null);
+    if (gps == null) return false;
+    // A stale "last known" position carries an old timestamp that the server reads as clock
+    // tampering (rejection + trust penalty). Only a fresh fix may be sent on its own.
+    if ((gps.gpsSatelliteUtcMs - gps.monotonicUtcMs).abs() > 120000) return false;
+    _gps = gps;
+    _usedGpsOnly = true;
+    return true;
   }
 
   @override
@@ -184,7 +206,11 @@ class DeviceCheckinEngine implements CheckinEngine {
         'mosque_id': mosqueId,
         'self_checkin': {
           'idempotency_key': key,
-          'primary_method': _usedQr ? 'peer_qr' : 'ble_mesh',
+          'primary_method': _usedQr
+              ? 'peer_qr'
+              : (_usedGpsOnly && _sightings.isEmpty)
+                  ? 'gps_only'
+                  : 'ble_mesh',
           'gps_lat': gps?.latitude ?? 0.0,
           'gps_lng': gps?.longitude ?? 0.0,
           'gps_utc_ms': gps?.gpsSatelliteUtcMs ?? now,

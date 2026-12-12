@@ -84,6 +84,8 @@ function methodLabel(method: string): string {
       return "تسجيل ذاتي (BLE)";
     case "peer_qr":
       return "تسجيل ذاتي (QR)";
+    case "gps_only":
+      return "بالموقع فقط (GPS)";
     case "supervisor_direct":
       return "عبر المشرف";
     case "peer_assist":
