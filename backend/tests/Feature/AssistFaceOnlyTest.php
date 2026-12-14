@@ -47,7 +47,7 @@ class AssistFaceOnlyTest extends TestCase
         $today = now($this->mosque->timezone)->toDateString();
         $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
 
-        return $this->actingAs($actor, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        return $this->postOutbox($actor, [
             'assisted_checkins' => [array_merge(['student_id' => $target->id, 'captured_at_utc_ms' => $ts->getTimestampMs()], $extra)],
         ])->assertOk()->json('assisted_checkins.0');
     }
@@ -91,7 +91,7 @@ class AssistFaceOnlyTest extends TestCase
         $tomorrow = now($this->mosque->timezone)->addDay()->toDateString();
         $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $tomorrow, 30)['adhan_utc']->addMinutes(5);
 
-        $res = $this->actingAs($me, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $res = $this->postOutbox($me, [
             'assisted_checkins' => [['student_id' => $friend->id, 'captured_at_utc_ms' => $ts->getTimestampMs(), 'face_probe_vector' => array_fill(0, 64, 0.1), 'face_liveness_score' => 0.95]],
             'self_checkin' => [
                 'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'gps_utc_ms' => $ts->getTimestampMs(),

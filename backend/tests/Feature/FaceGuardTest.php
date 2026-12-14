@@ -70,7 +70,7 @@ class FaceGuardTest extends TestCase
         $today = now($this->mosque->timezone)->toDateString();
         $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
 
-        return $this->actingAs($actor, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        return $this->postOutbox($actor, [
             'assisted_checkins' => [[
                 'student_id' => $target->id, 'captured_at_utc_ms' => $ts->getTimestampMs(),
                 'face_probe_vector' => $probe, 'face_liveness_score' => 0.95,

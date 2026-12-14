@@ -7,6 +7,7 @@ use App\Models\Mosque;
 use App\Models\User;
 use App\Models\UserBiometric;
 use App\Models\UserDevice;
+use App\Models\UserPasskey;
 use App\Services\CryptoEnvelopeService;
 use App\Services\PostQuantumAuditService;
 use App\Support\LoginThrottle;
@@ -16,9 +17,20 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
+    public function logout(Request $request): JsonResponse
+    {
+        $token = $request->user()->currentAccessToken();
+        if ($token instanceof PersonalAccessToken) {
+            $token->delete();
+        }
+
+        return response()->json(['logged_out' => true]);
+    }
+
     public function __construct(
         private readonly CryptoEnvelopeService $crypto,
         private readonly PostQuantumAuditService $audit,
@@ -680,7 +692,7 @@ class AuthController extends Controller
 
         $user->biometric()?->delete();
         $user->devices()->delete();
-        \App\Models\UserPasskey::query()->where('user_id', $user->id)->delete();
+        UserPasskey::query()->where('user_id', $user->id)->delete();
         $user->tokens()->delete();
         $user->update([
             'name' => 'حساب محذوف #'.$user->id,

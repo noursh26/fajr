@@ -60,7 +60,7 @@ class GpsOnlyCheckinTest extends TestCase
     {
         $ms = $ts->getTimestampMs();
 
-        return $this->actingAs($u, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        return $this->postOutbox($u, [
             'self_checkin' => [
                 'gps_lat' => $lat, 'gps_lng' => $lng, 'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
                 'self_face_liveness_score' => 0.95, 'primary_method' => 'gps_only',
@@ -130,7 +130,7 @@ class GpsOnlyCheckinTest extends TestCase
     {
         $u = $this->user('مصلٍّ داخل المسجد');
         $ms = $this->fajrTs()->getTimestampMs();
-        $this->actingAs($u, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $this->postOutbox($u, [
             'self_checkin' => [
                 'gps_lat' => null, 'gps_lng' => null, 'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
                 'self_face_liveness_score' => 0.95, 'primary_method' => 'ble_mesh',
@@ -147,7 +147,7 @@ class GpsOnlyCheckinTest extends TestCase
     {
         $u = $this->user('بلا موقع', User::ROLE_COORDINATOR, 1.0, true);
         $ms = $this->fajrTs()->getTimestampMs();
-        $this->actingAs($u, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $this->postOutbox($u, [
             'self_checkin' => [
                 'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
                 'self_face_liveness_score' => 0.95, 'primary_method' => 'gps_only',
@@ -157,5 +157,61 @@ class GpsOnlyCheckinTest extends TestCase
         $c = Checkin::where('student_id', $u->id)->firstOrFail();
         $this->assertSame(Checkin::STATUS_REJECTED, $c->status);
         $this->assertSame('gps_fix_missing', $c->rejection_reason);
+    }
+
+    public function test_offline_pack_contains_the_mosque_boundaries_and_clock_offset(): void
+    {
+        $student = $this->user('طالب');
+        $this->actingAs($student, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')
+            ->assertOk()->assertJsonPath('mosque.id', $this->mosque->id)
+            ->assertJsonPath('mosque.latitude', 31.9539)
+            ->assertJsonPath('mosque.longitude', 35.9106)
+            ->assertJsonPath('mosque.utc_offset_minutes', 180)
+            ->assertJsonPath('mosque.geofence_radius_m', 100)
+            ->assertJsonCount(30, 'fajr_schedule_30d');
+    }
+
+    public function test_unsigned_record_gets_401_and_is_not_stored(): void
+    {
+        $student = $this->user('طالب');
+        $this->actingAs($student, 'sanctum')->postJson('/api/v1/sync/outbox', [
+            'mosque_id' => $this->mosque->id,
+        ])->assertUnauthorized()->assertJsonPath('code', 'DEVICE_SIGNATURE_REQUIRED');
+        $this->assertDatabaseCount('checkins', 0);
+    }
+
+    public function test_signed_checkin_at_another_mosque_gets_403(): void
+    {
+        $other = $this->mosque->replicate();
+        $other->name = 'مسجد مختلف';
+        $other->save();
+        $this->postOutbox($this->user('طالب'), ['mosque_id' => $other->id])->assertForbidden();
+        $this->assertDatabaseCount('checkins', 0);
+    }
+
+    public function test_gps_without_face_verification_is_rejected(): void
+    {
+        $ms = $this->fajrTs()->getTimestampMs();
+        $this->postOutbox($this->user('طالب'), [
+            'self_checkin' => [
+                'primary_method' => 'gps_only', 'gps_lat' => 31.9539, 'gps_lng' => 35.9106,
+                'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms,
+            ],
+        ])->assertOk()->assertJsonPath('self_checkin.rejection_reason', 'failed_face_liveness');
+        $this->assertDatabaseHas('checkins', ['status' => 'rejected', 'rejection_reason' => 'failed_face_liveness']);
+    }
+
+    public function test_late_upload_uses_capture_time_and_does_not_duplicate_credit(): void
+    {
+        $student = $this->user('طالب', User::ROLE_COORDINATOR, 1, true);
+        $ts = $this->fajrTs();
+        $this->travel(2)->days();
+        $first = $this->gpsOnly($student, $ts);
+        $retry = $this->gpsOnly($student, $ts);
+
+        $this->assertSame('approved', $first['self_checkin']['status']);
+        $this->assertSame($first['self_checkin']['checkin_id'], $retry['self_checkin']['checkin_id']);
+        $this->assertSame($first['self_checkin']['points_awarded'], $retry['self_checkin']['points_awarded']);
+        $this->assertDatabaseCount('checkins', 1);
     }
 }
