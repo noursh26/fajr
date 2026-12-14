@@ -40,6 +40,9 @@ class _PeerQrRingState extends State<PeerQrRing> {
   String? _mine;
   bool _loaded = false;
   bool _captured = false;
+  bool _reading = false;
+  bool _invalid = false;
+  int? _slot;
 
   @override
   void initState() {
@@ -49,9 +52,21 @@ class _PeerQrRingState extends State<PeerQrRing> {
     _rotate = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
   }
 
+  @override
+  void didUpdateWidget(PeerQrRing oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.showMine != oldWidget.showMine) {
+      _invalid = false;
+      _refresh();
+    }
+  }
+
   Future<void> _refresh() async {
-    final seed = await widget.crypto.readBleSeed();
+    if (!widget.showMine) return;
     final nowSec = (await widget.clock.currentMonotonicUtcMs()) ~/ 1000;
+    final slot = nowSec ~/ BleTokenService.bleSlotSeconds;
+    if (slot == _slot && _mine != null) return;
+    final seed = await widget.crypto.readBleSeed();
     String? uuid;
     if (seed != null) {
       uuid = await widget.crypto.generateRotatingBleUuid(
@@ -63,27 +78,34 @@ class _PeerQrRingState extends State<PeerQrRing> {
     }
     if (!mounted) return;
     setState(() {
+      _slot = slot;
       _mine = uuid;
       _loaded = true;
     });
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
-    if (_captured) return;
-    for (final b in capture.barcodes) {
-      final raw = b.rawValue?.trim().toLowerCase() ?? '';
-      if (raw.startsWith('fa1a') && raw.length == 36 && raw != _mine?.toLowerCase()) {
+    if (_captured || _reading || widget.showMine || capture.barcodes.isEmpty) return;
+    _reading = true;
+    try {
+      final nowMs = await widget.clock.currentMonotonicUtcMs();
+      if (!mounted || widget.showMine) return;
+      final slot = nowMs ~/ 1000 ~/ BleTokenService.bleSlotSeconds;
+      for (final b in capture.barcodes) {
+        final raw = b.rawValue?.trim().toLowerCase() ?? '';
+        if (!BleTokenService.matchesPeerHeader(raw, mosqueId: widget.mosqueId, userId: widget.userId, slot: slot)) continue;
         _captured = true;
-        final nowMs = await widget.clock.currentMonotonicUtcMs();
-        if (!mounted) return;
         widget.onScanned(CapturedBleSighting(
           ephemeralUuid: raw,
-          rssi: -50, // seen with the camera: within arm's reach
-          timeSlot: (nowMs ~/ 1000) ~/ BleTokenService.bleSlotSeconds,
+          rssi: -50,
+          timeSlot: slot,
           observedAtUtcMs: nowMs,
         ));
         return;
       }
+      if (!_invalid) setState(() => _invalid = true);
+    } finally {
+      _reading = false;
     }
   }
 
@@ -99,7 +121,7 @@ class _PeerQrRingState extends State<PeerQrRing> {
     final p = FajrPalette.of(context);
     return ClipOval(
       child: AnimatedSwitcher(
-        duration: Motion.of(context, const Duration(milliseconds: 380)),
+        duration: Motion.of(context, Motion.fast),
         switchInCurve: Motion.enter,
         transitionBuilder: (c, a) => FadeTransition(opacity: a, child: ScaleTransition(scale: Tween(begin: 0.9, end: 1.0).animate(a), child: c)),
         child: widget.showMine
@@ -127,6 +149,15 @@ class _PeerQrRingState extends State<PeerQrRing> {
               )
             : Stack(key: const ValueKey('scan'), fit: StackFit.expand, children: [
                 MobileScanner(onDetect: _onDetect),
+                if (_invalid)
+                  Align(alignment: const Alignment(0, 0.6), child: Semantics(
+                    liveRegion: true,
+                    child: Container(
+                      padding: const EdgeInsets.all(Gap.xs),
+                      decoration: BoxDecoration(color: p.surface, borderRadius: BorderRadius.circular(14)),
+                      child: Text('امسح رمزًا حديثًا من مسجدك', style: Theme.of(context).textTheme.labelSmall),
+                    ),
+                  )),
                 Center(
                   child: FractionallySizedBox(
                     widthFactor: 0.5,

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Info, Loader2, X, XCircle } from "lucide-react";
 
 /* ------------------------------------------------------------------ toasts
@@ -110,18 +110,50 @@ function ToastCard({ item, onDone }: { item: ToastItem; onDone: () => void }) {
 
 /* ------------------------------------------------------------------ modal / drawer */
 
-function useEscape(onClose: () => void, enabled = true) {
+const dialogs: HTMLElement[] = [];
+let previousOverflow = "";
+
+export function useDialog(onClose: () => void, open = true) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useEffectEvent(onClose);
   useEffect(() => {
-    if (!enabled) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
+    const node = ref.current;
+    if (!open || !node) return;
+    const previous = document.activeElement;
+    if (!dialogs.length) previousOverflow = document.body.style.overflow;
+    dialogs.push(node);
     document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
+
+    const controls = () => Array.from(node.querySelectorAll<HTMLElement>(
+      "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]"
+    )).filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
+    const focusFirst = () => (node.querySelector<HTMLElement>("[data-initial-focus]") ?? controls()[0] ?? node).focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (dialogs.at(-1) !== node || event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      } else if (event.key === "Tab") {
+        const items = controls();
+        const index = items.indexOf(document.activeElement as HTMLElement);
+        if (index < 0 || (event.shiftKey ? index === 0 : index === items.length - 1)) {
+          event.preventDefault();
+          (event.shiftKey ? items.at(-1) ?? node : items[0] ?? node).focus();
+        }
+      }
     };
-  }, [onClose, enabled]);
+    focusFirst();
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const top = dialogs.at(-1) === node;
+      dialogs.splice(dialogs.indexOf(node), 1);
+      if (!dialogs.length) document.body.style.overflow = previousOverflow;
+      if (top && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
+  return ref;
 }
 
 export function Drawer({
@@ -141,12 +173,12 @@ export function Drawer({
   footer?: React.ReactNode;
   wide?: boolean;
 }) {
-  useEscape(onClose, open);
+  const dialog = useDialog(onClose, open);
   const titleId = useId();
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[60] flex justify-start" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-      <button type="button" aria-label="إغلاق" onClick={onClose} className="fajr-fade-in absolute inset-0 bg-[var(--night)]/55 backdrop-blur-[2px]" />
+    <div ref={dialog} tabIndex={-1} className="fixed inset-0 z-[60] flex justify-start" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <button type="button" aria-label="إغلاق" tabIndex={-1} aria-hidden="true" onClick={onClose} className="fajr-fade-in absolute inset-0 bg-[var(--night)]/55 backdrop-blur-[2px]" />
       <div
         className={`fajr-drawer-enter relative flex h-full w-full flex-col bg-[var(--paper)] shadow-2xl ${wide ? "sm:max-w-3xl" : "sm:max-w-xl"}`}
       >
@@ -200,15 +232,15 @@ function ConfirmDialogBody({
   onClose: () => void;
   children?: React.ReactNode;
 }) {
-  useEscape(onClose, open);
+  const dialog = useDialog(onClose, open);
   const [typed, setTyped] = useState("");
   const titleId = useId();
   if (!open) return null;
   const locked = Boolean(confirmText) && typed.trim() !== confirmText?.trim();
   return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center p-3 sm:items-center" role="alertdialog" aria-modal="true" aria-labelledby={titleId}>
-      <button type="button" aria-label="إلغاء" onClick={onClose} className="fajr-fade-in absolute inset-0 bg-[var(--night)]/60 backdrop-blur-[2px]" />
-      <div className="fajr-modal-enter relative w-full max-w-md rounded-[24px] bg-[var(--ivory)] p-5 shadow-2xl sm:p-6">
+    <div ref={dialog} tabIndex={-1} className="fixed inset-0 z-[70] flex items-end justify-center p-3 sm:items-center" role="alertdialog" aria-modal="true" aria-labelledby={titleId}>
+      <button type="button" aria-label="إلغاء" tabIndex={-1} aria-hidden="true" onClick={onClose} className="fajr-fade-in absolute inset-0 bg-[var(--night)]/60 backdrop-blur-[2px]" />
+      <div className="fajr-modal-enter relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-[24px] bg-[var(--ivory)] p-5 shadow-2xl sm:p-6">
         <div className="flex items-start gap-3">
           <span
             className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] ${
@@ -231,7 +263,7 @@ function ConfirmDialogBody({
               للتأكيد اكتب: <span className="rounded bg-[var(--sand-panel)] px-1.5 py-0.5">{confirmText}</span>
             </span>
             <input
-              autoFocus
+              data-initial-focus
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
               className="fajr-input"

@@ -2,11 +2,13 @@
 
 namespace Database\Seeders;
 
+use App\Models\AuditChainEntry;
 use App\Models\Campaign;
 use App\Models\Checkin;
 use App\Models\CheckinWitness;
 use App\Models\Mosque;
 use App\Models\MosqueQuorumRun;
+use App\Models\StreakFreeze;
 use App\Models\StreakState;
 use App\Models\SupervisorTransparencyEvent;
 use App\Models\User;
@@ -21,6 +23,10 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
+        if (! app()->environment(['local', 'testing'])) {
+            throw new \LogicException('The demo seeder is only available in local and testing environments.');
+        }
+
         $crypto = app(CryptoEnvelopeService::class);
         $audit = app(PostQuantumAuditService::class);
 
@@ -316,7 +322,7 @@ class DatabaseSeeder extends Seeder
         }
 
         // Seed 1 realistic pending Streak Freeze excuse for Admin review testing
-        \App\Models\StreakFreeze::firstOrCreate(
+        StreakFreeze::firstOrCreate(
             [
                 'student_id' => $students['yousef_03']->id,
                 'campaign_id' => $campaign->id,
@@ -329,7 +335,7 @@ class DatabaseSeeder extends Seeder
         );
 
         // Record genesis ML-DSA-65 signed audit entry if chain is empty
-        if (\App\Models\AuditChainEntry::count() === 0) {
+        if (AuditChainEntry::count() === 0) {
             $audit->record(
                 action: 'system_genesis_seeded',
                 payload: ['campaign' => $campaign->slug, 'mosques' => [$mosque1->name, $mosque2->name]],

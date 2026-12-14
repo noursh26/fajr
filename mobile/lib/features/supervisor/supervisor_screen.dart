@@ -78,6 +78,7 @@ class _PointsTabState extends State<_PointsTab> {
       if (mounted) {
         setState(() {
           _roster = r;
+          _selected.retainAll(r.students.map((s) => s.id));
           _error = null;
         });
       }
@@ -126,13 +127,14 @@ class _PointsTabState extends State<_PointsTab> {
           physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
           padding: const EdgeInsets.fromLTRB(Gap.screen, 0, Gap.screen, 200),
           children: [
+            if (_error != null) RefreshNotice(retry: _load),
             FajrTextField(controller: _search, label: 'ابحث عن طالب', icon: Icons.search_rounded, onChanged: (_) => setState(() {})),
             const SizedBox(height: Gap.sm),
             Row(children: [
               Expanded(child: Text('${list.length} طالب', style: t.labelMedium)),
               FajrButton.plain(
                 label: allSelected ? 'إلغاء التحديد' : 'تحديد الكل',
-                onPressed: () => setState(() {
+                onPressed: list.isEmpty ? null : () => setState(() {
                   if (allSelected) {
                     _selected.removeAll(list.map((s) => s.id));
                   } else {
@@ -142,6 +144,10 @@ class _PointsTabState extends State<_PointsTab> {
               ),
             ]),
             const SizedBox(height: Gap.xs),
+            if (list.isEmpty)
+              EmptyState(icon: Icons.search_off_rounded,
+                title: q.isEmpty ? 'لا يوجد طلاب بعد' : 'لا توجد نتائج',
+                message: q.isEmpty ? 'تظهر هنا قائمة طلاب مسجدك.' : 'جرّب اسمًا آخر أو رمز الطالب.'),
             for (var i = 0; i < list.length; i++)
               FadeSlideIn(
                 index: i,
@@ -164,10 +170,10 @@ class _PointsTabState extends State<_PointsTab> {
         left: Gap.screen,
         right: Gap.screen,
         bottom: 100,
-        child: AnimatedSlide(
+        child: IgnorePointer(ignoring: _selected.isEmpty, child: AnimatedSlide(
           offset: _selected.isEmpty ? const Offset(0, 1.6) : Offset.zero,
           duration: Motion.of(context, const Duration(milliseconds: 340)),
-          curve: _selected.isEmpty ? Curves.easeIn : Curves.easeOutBack,
+          curve: _selected.isEmpty ? Curves.easeIn : Motion.enter,
           child: AnimatedOpacity(
             opacity: _selected.isEmpty ? 0 : 1,
             duration: Motion.of(context, Motion.fast),
@@ -185,7 +191,7 @@ class _PointsTabState extends State<_PointsTab> {
               ]),
             ),
           ),
-        ),
+        )),
       ),
     ]);
   }
@@ -460,6 +466,7 @@ class _ReviewTabState extends State<_ReviewTab> {
         physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         padding: const EdgeInsets.fromLTRB(Gap.screen, 0, Gap.screen, 120),
         children: [
+          if (_error != null) RefreshNotice(retry: _load),
           Text('بانتظار التأكيد', style: t.headlineSmall),
           const SizedBox(height: Gap.sm),
           if (f.awaitingQuorum.isEmpty)

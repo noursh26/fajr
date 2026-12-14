@@ -183,9 +183,9 @@ void main() {
     // Server sync approves the check-in -> transitions to approved & pulls confirmed streak.
     backend.attendedToday = true;
     backend.streakDays = 10;
-    engine.emitSync(const OutboxSyncReport(
+    engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'approved', pointsAwarded: 15),
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'approved', pointsAwarded: 15),
     ));
     await settle(tester);
     expect(find.text('تم اعتماد حضورك!'), findsOneWidget);
@@ -202,10 +202,10 @@ void main() {
     await tapText(tester, 'تأكيد بالوجه');
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
 
-    engine.emitSync(const OutboxSyncReport(
+    engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
       selfOutcome: SyncedSelfCheckinOutcome(
-        fajrDate: '2026-12-11',
+        fajrDate: DateTime.now().toIso8601String().substring(0, 10),
         status: 'rejected',
         rejectionReason: 'outside_30min_fajr_window',
       ),
@@ -238,7 +238,7 @@ void main() {
     await tapText(tester, 'تحقق الآن');
     expect(engine.calls, ['probe', 'gps']);
     expect(find.text('تعذّر التحقق'), findsOneWidget);
-    expect(find.text('البلوتوث مطفأ ولم يتوفر موقعك'), findsOneWidget);
+    expect(find.text('شغّل الموقع واقترب من باب المسجد ثم حاول مجددًا.'), findsOneWidget);
     expect(find.text('تأكيد بالوجه'), findsNothing);
 
     engine.gpsFix = true;
@@ -439,25 +439,25 @@ void main() {
     expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    engine.emitSync(const OutboxSyncReport(
+    engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'awaiting_quorum'),
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'awaiting_quorum'),
     ));
     await settle(tester);
     expect(find.text('بانتظار اعتماد الحضور'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    engine.emitSync(const OutboxSyncReport(
+    engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'rejected', rejectionReason: 'outside_mosque_geofence'),
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'rejected', rejectionReason: 'outside_mosque_geofence'),
     ));
     await settle(tester);
     expect(find.text('لم يُعتمد التسجيل'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    engine.emitSync(const OutboxSyncReport(
+    engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: '2026-12-11', status: 'approved', pointsAwarded: 15),
+      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'approved', pointsAwarded: 15),
     ));
     await settle(tester);
     expect(find.text('تم اعتماد حضورك!'), findsOneWidget);

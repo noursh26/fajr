@@ -35,6 +35,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _toPin() {
+    if (_busy || _stage != _LoginStage.identify) return;
     if (_username.text.trim().length < 3) {
       setState(() => _error = 'اكتب اسم المستخدم كما وصلك عند إنشاء الحساب');
       return;
@@ -58,6 +59,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit(String pin) async {
+    if (_busy) return;
     final services = context.services;
     setState(() {
       _busy = true;
@@ -94,9 +96,11 @@ class _LoginScreenState extends State<LoginScreen> {
         leading: Padding(
           padding: const EdgeInsetsDirectional.only(start: Gap.screen),
           child: Center(child: FajrBackButton(onPressed: () {
+          if (_busy) return;
           if (_stage == _LoginStage.pin) {
             setState(() {
               _stage = _LoginStage.identify;
+              _face = null;
               _pin = '';
               _error = null;
             });
@@ -142,6 +146,7 @@ class _LoginScreenState extends State<LoginScreen> {
             autofillHints: const [AutofillHints.username],
             textInputAction: TextInputAction.next,
             onSubmitted: (_) => _toPin(),
+            onChanged: (_) { if (_error != null) setState(() => _error = null); },
             error: _error,
           ),
         ),

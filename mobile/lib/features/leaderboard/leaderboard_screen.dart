@@ -19,6 +19,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   final Map<String, List<LeaderEntry>> _cache = {};
   String? _error;
   bool _loading = false;
+  int _request = 0;
 
   @override
   void initState() {
@@ -26,20 +27,26 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     _load();
   }
 
-  Future<void> _load({bool force = false}) async {
-    if (!force && _cache.containsKey(_scope)) return;
+  Future<void> _load() async {
+    final request = ++_request;
+    final api = context.services.backend;
     final scope = _scope;
     setState(() {
       _loading = true;
       _error = null;
     });
+    if (!_cache.containsKey(scope)) {
+      final last = await api.cachedLeaderboard(scope);
+      if (!mounted || request != _request) return;
+      if (last != null) setState(() => _cache[scope] = last);
+    }
     try {
-      final list = await context.services.backend.fetchLeaderboard(scope);
-      if (mounted) setState(() => _cache[scope] = list);
+      final list = await api.fetchLeaderboard(scope);
+      if (mounted && request == _request) setState(() => _cache[scope] = list);
     } on BackendException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && request == _request) setState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
     }
   }
 
@@ -48,7 +55,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     final t = Theme.of(context).textTheme;
     final list = _cache[_scope];
     return RefreshIndicator.adaptive(
-      onRefresh: () => _load(force: true),
+      onRefresh: _load,
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         slivers: [
@@ -68,8 +75,9 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                   },
                 ),
                 const SizedBox(height: Gap.lg),
+                if (_error != null && list != null) RefreshNotice(retry: _load),
                 AnimatedSwitcher(
-                  duration: Motion.of(context, const Duration(milliseconds: 300)),
+                  duration: Motion.of(context, Motion.medium),
                   switchInCurve: Motion.enter,
                   child: KeyedSubtree(
                     key: ValueKey('$_scope-${list?.length}-$_error'),
@@ -86,7 +94,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
 
   Widget _body(List<LeaderEntry>? list) {
     if (list == null && _error != null) {
-      return EmptyState(icon: Icons.wifi_off_rounded, title: 'تعذّر تحميل الترتيب', message: _error!, actionLabel: 'إعادة المحاولة', onAction: () => _load(force: true));
+      return EmptyState(icon: Icons.wifi_off_rounded, title: 'تعذّر تحميل الترتيب', message: _error!, actionLabel: 'إعادة المحاولة', onAction: _load);
     }
     if (list == null || _loading && list.isEmpty) {
       return const Padding(padding: EdgeInsets.all(Gap.xl), child: Center(child: CircularProgressIndicator.adaptive()));

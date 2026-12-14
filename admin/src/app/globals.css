@@ -28,19 +28,19 @@
   /* Official Fajr Men Brand Kit Tokens (brand-tokens.json + style.css) */
   --night: #15242f;
   --slate: #263d4a;
-  --dusk: #4f6979;
+  --dusk: #415c6b;
   --amber: #f4bb70;
-  --ivory: #fff2d8;
-  --paper: #f4ead8;
-  --sand-panel: #e8dcc5;
+  --ivory: #fffaf0;
+  --paper: #f6f1e7;
+  --sand-panel: #ede4d3;
   --muted-dark: #bccecf;
-  --accent-light: #95521e;
+  --accent-light: #854313;
 
   /* Official Attendance Status Tokens (always paired with dark #15242F ink) */
   --present: #b9dfcd;
   --pending: #f4bb70;
   --action-needed: #f7d1c6;
-  --unrecorded: #fff2d8;
+  --unrecorded: #fffaf0;
 
   /* Calibrated Motion Tokens (ui-animation & ui-motion) */
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
@@ -51,12 +51,12 @@
   --duration-celebrate: 520ms;
 
   /* Semantic Aliases across App Components */
-  --canvas: #f4ead8;
-  --surface: #fff2d8;
-  --surface-muted: #e8dcc5;
+  --canvas: #f6f1e7;
+  --surface: #fffaf0;
+  --surface-muted: #ede4d3;
   --border: #dcd0b8;
   --ink: #15242f;
-  --ink-muted: #4f6979;
+  --ink-muted: #415c6b;
   --fajr-night: #15242f;
   --fajr-night-elevated: #263d4a;
   --gold: #f4bb70;
@@ -292,7 +292,7 @@ h3,
 @keyframes fajrModalEnter {
   0% {
     opacity: 0;
-    transform: scale(0.95) translateY(8px);
+    transform: scale(0.98) translateY(6px);
   }
   100% {
     opacity: 1;
@@ -313,7 +313,7 @@ h3,
 }
 
 .fajr-pop-in {
-  animation: fajrPopIn 320ms var(--ease-enter) both;
+  animation: fajrPopIn 240ms var(--ease-enter) both;
 }
 
 .fajr-modal-enter {
@@ -321,7 +321,7 @@ h3,
 }
 
 .fajr-pulse-ring {
-  animation: fajrPulseBeat 2.2s var(--ease-move) infinite;
+  animation: fajrPulseBeat 2.2s var(--ease-move) 2;
 }
 
 /* Honor user Reduced Motion preference cleanly without stripping color feedback */
@@ -432,7 +432,7 @@ h3,
   to { transform: translateX(0); }
 }
 .fajr-drawer-enter {
-  animation: fajrDrawerIn 320ms var(--ease-enter) both;
+  animation: fajrDrawerIn 240ms var(--ease-enter) both;
 }
 
 /* Success: card settles. Error: one decisive horizontal shake. */
@@ -490,7 +490,7 @@ h3,
   height: 0.6rem;
   border-radius: 9999px;
   background: var(--amber);
-  animation: fajrLiveDot 1.6s ease-out infinite;
+  animation: fajrLiveDot 1.6s ease-out 2;
 }
 
 /* Rows that leave the list collapse instead of vanishing. */
@@ -524,5 +524,53 @@ h3,
   .fajr-skeleton,
   .fajr-live-dot {
     animation-duration: 0s;
+  }
+}
+
+/* Shared controls retain a visible focus ring on both the night and paper surfaces. */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid #09645e;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px #fffaf0;
+}
+:where(button, [role="button"], a[href]) { touch-action: manipulation; }
+button:enabled { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button:disabled:not([aria-busy="true"]) { opacity: .68; }
+:where(input, textarea, select) { accent-color: #14665b; }
+:where(input, textarea, select)[aria-invalid="true"] { border-color: #ae3424; }
+:where(p, h1, h2, h3) { overflow-wrap: anywhere; }
+:where(h1, h2) { text-wrap: balance; }
+:where(code, [dir="ltr"]) { unicode-bidi: isolate; }
+:where(thead th) { white-space: nowrap; }
+:where(tbody tr) { transition: background-color var(--duration-fast) ease; }
+tbody tr:focus-within { background: rgb(244 187 112 / 14%); }
+#admin-sidebar-nav button { transition: color 140ms ease, background-color 140ms ease; }
+#admin-sidebar-nav button[aria-current="page"] { box-shadow: inset -3px 0 var(--amber); }
+.fajr-section-title { animation: fajrSectionIn 230ms var(--ease-enter) both; }
+@keyframes fajrSectionIn {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+.fajr-phone-preview {
+  background: linear-gradient(to bottom, rgb(21 36 47 / 35%), rgb(21 36 47 / 60%) 50%, #101e28 88%),
+    url('/brand/mobile-fajr-sanctuary.jpg') center / cover;
+}
+.fajr-preview-dial {
+  background: conic-gradient(var(--amber) 0 83%, rgb(255 250 240 / 25%) 83% 100%);
+  animation: fajrSectionIn 360ms var(--ease-enter) both;
+}
+@media (max-width: 639px) {
+  :where(input, select, textarea) { scroll-margin-block: 5rem; }
+  [role="dialog"] button[aria-label], [role="alertdialog"] button { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: .01ms !important;
+    transition-delay: 0ms !important;
   }
 }

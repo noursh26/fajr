@@ -46,11 +46,60 @@ class BleTokenService {
     return base64Encode(sig.bytes);
   }
 
+  // Use a domain-separated key so pending biometric vectors and GPS coordinates
+  // are not stored as plaintext in SQLite or its journal.
+  Future<SecretKey> _queueKey() async {
+    final seed = await (await getOrCreateDeviceKeyPair()).extractPrivateKeyBytes();
+    return Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
+      secretKey: SecretKey(seed),
+      info: utf8.encode('fajr/outbox/v2'),
+    );
+  }
+
+  static final _aes = AesGcm.with256bits();
+
+  Future<String> sealRecord(String key, String payload) async {
+    final signed = jsonEncode([payload, await signPayloadBase64(payload)]);
+    final box = await _aes.encrypt(utf8.encode(signed), secretKey: await _queueKey(), aad: utf8.encode(key));
+    return 'v2.${base64Encode(box.concatenation())}';
+  }
+
+  Future<(String, String)> openRecord(String key, String value) async {
+    // Older versions queued plain JSON. Keep those records uploadable.
+    if (!value.startsWith('v2.')) return (value, await signPayloadBase64(value));
+    final box = SecretBox.fromConcatenation(base64Decode(value.substring(3)),
+        nonceLength: _aes.nonceLength, macLength: _aes.macAlgorithm.macLength);
+    final bytes = await _aes.decrypt(box, secretKey: await _queueKey(), aad: utf8.encode(key));
+    final pair = jsonDecode(utf8.decode(bytes)) as List;
+    return (pair.first as String, pair.last as String);
+  }
+
+  Future<void> clearAccountData() async {
+    await _storage.delete(key: _selfCentroidKey);
+    await _storage.delete(key: _bleSeedKey);
+    await _storage.delete(key: 'fajr_self_face_model');
+  }
+
   Future<void> saveBleSeed(String seedHex) async {
     await _storage.write(key: _bleSeedKey, value: seedHex);
   }
 
   Future<String?> readBleSeed() => _storage.read(key: _bleSeedKey);
+
+  /// Reject unrelated, malformed and stale observations locally. Only the server
+  /// has the other device's key to authenticate the MAC and establish quorum.
+  static bool matchesPeerHeader(String uuid, {required int mosqueId, required int userId, required int slot}) {
+    if (!RegExp(r'^fa1a[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$').hasMatch(uuid)) {
+      return false;
+    }
+    final hex = uuid.replaceAll('-', '');
+    final mosque = int.parse(hex.substring(4, 8), radix: 16);
+    final peer = int.parse(hex.substring(8, 14), radix: 16);
+    final sent = int.parse(hex.substring(14, 20), radix: 16);
+    final delta = (sent - (slot & 0xFFFFFF)).abs();
+    return mosque == (mosqueId & 0xFFFF) && peer > 0 && peer != (userId & 0xFFFFFF) &&
+        (delta <= 2 || delta >= 0x1000000 - 2);
+  }
 
   /// Generates the exact 16-byte Rotating BLE Service UUID expected by Laravel's Zero-Trust Consensus Engine.
   Future<String> generateRotatingBleUuid({
@@ -87,16 +136,17 @@ class BleTokenService {
         '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}';
   }
 
-  /// Stores the student's own face centroid encrypted locally (never leaves device for 1:1 self-check!).
-  Future<void> saveSelfFaceCentroid(List<double> centroid) async {
-    await _storage.write(key: _selfCentroidKey, value: jsonEncode(centroid));
-  }
+  // Keep the owner and model with the vector in one encrypted write. Older
+  // unowned vectors must be verified via the signed-in user's guard template.
+  Future<void> saveSelfFaceCentroid(int userId, List<double> centroid, String model) =>
+      _storage.write(key: _selfCentroidKey, value: jsonEncode({'owner': userId, 'model': model, 'vector': centroid}));
 
-  Future<List<double>?> readSelfFaceCentroid() async {
+  Future<(List<double>?, String?)> readSelfFaceCentroid(int? userId) async {
     final raw = await _storage.read(key: _selfCentroidKey);
-    if (raw == null) return null;
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list.map((e) => (e as num).toDouble()).toList();
+    if (userId == null || raw == null) return (null, null);
+    final entry = jsonDecode(raw);
+    if (entry is! Map || entry['owner'] != userId) return (null, null);
+    return ((entry['vector'] as List).map((e) => (e as num).toDouble()).toList(), entry['model'] as String);
   }
 
   double cosineSimilarity(List<double> a, List<double> b) {

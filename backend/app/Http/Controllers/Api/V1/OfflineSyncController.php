@@ -11,6 +11,7 @@ use App\Models\Mosque;
 use App\Models\StreakFreeze;
 use App\Models\StreakState;
 use App\Models\User;
+use App\Models\UserDevice;
 use App\Services\CryptoEnvelopeService;
 use App\Services\FaceGuardService;
 use App\Services\MeshPackService;
@@ -19,10 +20,9 @@ use App\Services\PrayerTimeService;
 use App\Services\ZeroTrustConsensusService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
-use App\Support\LoginThrottle;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Cache;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class OfflineSyncController extends Controller
 {
@@ -71,12 +71,13 @@ class OfflineSyncController extends Controller
         $mosque = $user->mosque;
         $campaign = Campaign::query()->where('status', 'active')->latest('id')->first();
 
-        if (! $mosque || ! $campaign) {
+        if (! $mosque || $mosque->status !== 'active' || ! $campaign) {
             return response()->json(['message' => 'لا يوجد مسجد أو حملة نشطة مرتبطة بهذا الحساب.'], 404);
         }
 
         $todayLocal = CarbonImmutable::now($mosque->timezone ?: 'Asia/Amman')->toDateString();
-        $scheduleCacheKey = "fajr:sched30:{$mosque->id}:{$todayLocal}:{$mosque->adhan_offset_min}:{$mosque->iqamah_offset_min}:{$campaign->checkin_window_minutes}:t".($mosque->test_mode_until?->getTimestamp() ?? 0)."-".($mosque->test_mode_started_at?->getTimestamp() ?? 0);
+        $locationKey = hash('sha256', implode('|', [$mosque->latitude, $mosque->longitude, $mosque->timezone, $mosque->calc_method]));
+        $scheduleCacheKey = "fajr:sched30:{$mosque->id}:{$todayLocal}:{$locationKey}:{$mosque->adhan_offset_min}:{$mosque->iqamah_offset_min}:{$campaign->checkin_window_minutes}:t".($mosque->isTestModeActive() ? $mosque->test_mode_until->getTimestamp() : 0).'-'.($mosque->test_mode_started_at?->getTimestamp() ?? 0);
         $schedule = Cache::remember(
             $scheduleCacheKey,
             now()->addHours(6),
@@ -106,8 +107,17 @@ class OfflineSyncController extends Controller
 
         // The part of this pack any member may relay to a phone that has been offline:
         // sealed and signed by the server, with no member codes in it.
+        $mosqueData = [
+            'id' => $mosque->id,
+            'name' => $mosque->name,
+            'latitude' => (float) $mosque->latitude,
+            'longitude' => (float) $mosque->longitude,
+            'geofence_radius_m' => (int) $mosque->geofence_radius_m,
+            'timezone' => $mosque->timezone,
+            'utc_offset_minutes' => CarbonImmutable::now($mosque->timezone ?: 'Asia/Amman')->offsetMinutes,
+        ];
         $meshContent = [
-            'mosque' => ['id' => $mosque->id, 'name' => $mosque->name],
+            'mosque' => $mosqueData,
             'test_mode' => [
                 'active' => $mosque->isTestModeActive(),
                 'until_utc_ms' => $mosque->isTestModeActive() ? $mosque->test_mode_until->getTimestampMs() : null,
@@ -116,7 +126,7 @@ class OfflineSyncController extends Controller
             'mosque_roster' => $roster->map(fn (array $r) => array_merge($r, ['short_code' => null]))->values()->all(),
         ];
 
-        $device = $user->activeDevice;
+        $device = $this->sessionDevice($user);
         $bleSeedHex = $device ? $this->crypto->decryptSeed($device->ble_ephemeral_seed_encrypted) : null;
         $streak = StreakState::where('student_id', $user->id)->where('campaign_id', $campaign->id)->first();
 
@@ -139,14 +149,7 @@ class OfflineSyncController extends Controller
                 'points_base' => $campaign->points_base,
                 'points_early' => $campaign->points_early,
             ],
-            'mosque' => [
-                'id' => $mosque->id,
-                'name' => $mosque->name,
-                'latitude' => (float) $mosque->latitude,
-                'longitude' => (float) $mosque->longitude,
-                'geofence_radius_m' => (int) $mosque->geofence_radius_m,
-                'timezone' => $mosque->timezone,
-            ],
+            'mosque' => $mosqueData,
             'user_trust' => [
                 'trust_score' => $user->effectiveTrustScore(),
                 'is_absolute_trusted' => $user->is_absolute_trusted,
@@ -188,7 +191,8 @@ class OfflineSyncController extends Controller
         $validated = $request->validate([
             'device_uid' => ['nullable', 'string', 'max:128'],
             'sig_alg' => ['nullable', 'in:ed25519,ed25519+ml-dsa-44'],
-            'payload_signature_ed25519' => ['nullable', 'string'],
+            'signed_payload' => ['nullable', 'string', 'max:524288'],
+            'payload_signature_ed25519' => ['nullable', 'string', 'max:128'],
             'payload_signature_mldsa44' => ['nullable', 'string'],
             'mosque_id' => ['nullable', 'integer', 'exists:mosques,id'],
 
@@ -220,36 +224,26 @@ class OfflineSyncController extends Controller
             'assisted_checkins.*.as_supervisor' => ['nullable', 'boolean'],
         ]);
 
-        $mosque = ! empty($validated['mosque_id'])
-            ? Mosque::findOrFail($validated['mosque_id'])
-            : $actor->mosque;
-
-        if (! $mosque) {
-            return response()->json(['message' => 'المسجد غير محدد.'], 422);
+        $mosque = $actor->mosque;
+        if (! $mosque || $mosque->status !== 'active' || (int) ($validated['mosque_id'] ?? $mosque->id) !== $mosque->id) {
+            return response()->json(['message' => 'هذا المسجد غير متاح لحسابك.'], 403);
         }
 
-        // Optional Crypto-Agile Device Signature Check when device registered & signature provided
-        $device = ! empty($validated['device_uid'])
-            ? $actor->devices()->where('device_uid', $validated['device_uid'])->where('is_active', true)->first()
-            : $actor->activeDevice;
-
-        if ($device && ! empty($validated['payload_signature_ed25519'])) {
-            $canonical = $request->header('X-Signed-Payload', '');
-            // The signature covers the canonical header; the body we actually process must be that
-            // same payload, otherwise a valid signature could vouch for a different request.
-            if ($canonical !== '' && ! $this->signedPayloadMatchesBody($canonical, $request)) {
-                return response()->json(['message' => 'فشل التحقق من التوقيع الرقمي للجهاز.', 'code' => 'SIGNED_PAYLOAD_MISMATCH'], 401);
-            }
-            if ($canonical !== '' && ! $this->crypto->verifyDeviceSignature(
-                $device,
-                $canonical,
-                $validated['payload_signature_ed25519'],
-                $validated['payload_signature_mldsa44'] ?? null
-            )) {
-                return response()->json(['message' => 'فشل التحقق من التوقيع الرقمي للجهاز.'], 401);
-            }
-            $device->update(['last_synced_at' => now()->utc()]);
+        // Accept older signed clients using the header, plus the body field for
+        // large BLE sweeps that exceed a proxy's single-header limit.
+        $device = $this->sessionDevice($actor, $validated['device_uid'] ?? null);
+        $canonical = $validated['signed_payload'] ?? $request->header('X-Signed-Payload', '');
+        $signature = $validated['payload_signature_ed25519'] ?? '';
+        if (! $device || $canonical === '' || $signature === '') {
+            return response()->json(['message' => 'يلزم توقيع من جهاز الحساب.', 'code' => 'DEVICE_SIGNATURE_REQUIRED'], 401);
         }
+        if (! $this->signedPayloadMatchesBody($canonical, $request)) {
+            return response()->json(['message' => 'فشل التحقق من التوقيع الرقمي للجهاز.', 'code' => 'SIGNED_PAYLOAD_MISMATCH'], 401);
+        }
+        if (! $this->crypto->verifyDeviceSignature($device, $canonical, $signature, $validated['payload_signature_mldsa44'] ?? null)) {
+            return response()->json(['message' => 'فشل التحقق من التوقيع الرقمي للجهاز.'], 401);
+        }
+        $device->update(['last_synced_at' => now()->utc()]);
 
         $touchedDates = [];
         $selfResult = null;
@@ -298,7 +292,7 @@ class OfflineSyncController extends Controller
                 // A Bluetooth/QR check-in without a fix skips this gate: its proximity evidence
                 // is the mutual sighting graph, which the mosque quorum decides on.
                 $rejectionReason = 'outside_mosque_geofence';
-            } elseif (isset($sc['self_face_liveness_score']) && (float) $sc['self_face_liveness_score'] < 0.65) {
+            } elseif ((float) ($sc['self_face_liveness_score'] ?? 0) < 0.65) {
                 $rejectionReason = 'failed_face_liveness';
             }
 
@@ -362,7 +356,8 @@ class OfflineSyncController extends Controller
         foreach ($validated['ble_sightings'] ?? [] as $s) {
             $obsUtc = CarbonImmutable::createFromTimestampMsUTC((int) $s['observed_at_utc_ms']);
             $eval = $this->prayerTimes->evaluateTimestamp($mosque, $obsUtc, (int) $campaign->checkin_window_minutes);
-            if (! $eval['in_window']) {
+            $slot = intdiv($obsUtc->getTimestamp(), CryptoEnvelopeService::BLE_SLOT_SECONDS);
+            if (! $eval['in_window'] || $this->captureTimeIsImpossible($obsUtc) || abs($slot - (int) $s['time_slot']) > 2) {
                 continue;
             }
             $touchedDates[$eval['fajr_date']] = true;
@@ -387,6 +382,8 @@ class OfflineSyncController extends Controller
         foreach ($validated['assisted_checkins'] ?? [] as $item) {
             $targetStudent = User::with('biometric')->findOrFail((int) $item['student_id']);
             if ($targetStudent->id === $actor->id) {
+                $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'invalid_assist_target'];
+
                 continue;
             }
             // Only active students of this mosque (or the helper's own mosque) can be vouched for.
@@ -398,12 +395,14 @@ class OfflineSyncController extends Controller
                     'status' => 'rejected',
                     'reason' => 'student_not_in_mosque',
                 ];
+
                 continue;
             }
 
             $capUtc = CarbonImmutable::createFromTimestampMsUTC((int) $item['captured_at_utc_ms']);
             if ($this->captureTimeIsImpossible($capUtc)) {
                 $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'capture_time_invalid'];
+
                 continue;
             }
             $eval = $this->prayerTimes->evaluateTimestamp($mosque, $capUtc, (int) $campaign->checkin_window_minutes);
@@ -416,6 +415,7 @@ class OfflineSyncController extends Controller
                     'status' => 'rejected',
                     'reason' => 'outside_30min_fajr_window',
                 ];
+
                 continue;
             }
 
@@ -423,6 +423,7 @@ class OfflineSyncController extends Controller
             $actorIsSupervisor = in_array($actor->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true);
             if (empty($item['face_probe_vector'])) {
                 $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'face_required'];
+
                 continue;
             }
 
@@ -434,7 +435,7 @@ class OfflineSyncController extends Controller
 
             if (! empty($item['face_probe_vector'])) {
                 $probeVec = array_map('floatval', $item['face_probe_vector']);
-                $liveness = (float) ($item['face_liveness_score'] ?? 1.0);
+                $liveness = (float) ($item['face_liveness_score'] ?? 0.0);
 
                 if ($liveness < 0.65) {
                     $assistedResults[] = [
@@ -442,6 +443,7 @@ class OfflineSyncController extends Controller
                         'status' => 'rejected',
                         'reason' => 'failed_peer_face_liveness',
                     ];
+
                     continue;
                 }
 
@@ -453,6 +455,7 @@ class OfflineSyncController extends Controller
                         'status' => 'rejected',
                         'reason' => 'face_swap_self_substitution',
                     ];
+
                     continue;
                 }
 
@@ -464,6 +467,7 @@ class OfflineSyncController extends Controller
                         'status' => 'rejected',
                         'reason' => 'face_swap_same_day_reuse',
                     ];
+
                     continue;
                 }
 
@@ -471,15 +475,18 @@ class OfflineSyncController extends Controller
                 // Supervisors may record a child with no enrolled face; that waits for co-signers.
                 if (! $actorIsSupervisor && ! $targetStudent->biometric) {
                     $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'target_face_not_enrolled'];
+
                     continue;
                 }
                 if (! $actorIsSupervisor && ! $probeCheck['matched']) {
                     $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'peer_face_mismatch'];
+
                     continue;
                 }
                 if ($probeCheck['matched']
                     && $this->crypto->isAmbiguousPeerMatch($mosque->id, $actor, $targetStudent, $probeVec, (float) $probeCheck['similarity'])) {
                     $assistedResults[] = ['student_id' => $targetStudent->id, 'status' => 'rejected', 'reason' => 'peer_face_ambiguous'];
+
                     continue;
                 }
 
@@ -557,6 +564,7 @@ class OfflineSyncController extends Controller
             $freshSelf = Checkin::find($selfResult['checkin_id']);
             if ($freshSelf) {
                 $selfResult['status'] = $freshSelf->status;
+                $selfResult['rejection_reason'] = $freshSelf->rejection_reason;
                 $selfResult['confidence_score'] = $freshSelf->confidence_score;
                 $selfResult['points_awarded'] = $freshSelf->points_awarded;
                 $selfResult['peer_edge_count'] = $freshSelf->peer_edge_count;
@@ -590,7 +598,7 @@ class OfflineSyncController extends Controller
         $mosque = $user->mosque;
         $campaign = Campaign::query()->where('status', 'active')->latest('id')->first();
 
-        if (! $mosque || ! $campaign) {
+        if (! $mosque || $mosque->status !== 'active' || ! $campaign) {
             return response()->json(['message' => 'لا توجد حملة نشطة.'], 404);
         }
 
@@ -633,6 +641,7 @@ class OfflineSyncController extends Controller
             ->where('student_id', $user->id)
             ->where('campaign_id', $campaign->id)
             ->whereIn('status', ['pending', 'approved'])
+            ->whereYear('fajr_date', CarbonImmutable::parse($validated['fajr_date'])->year)
             ->whereMonth('fajr_date', CarbonImmutable::parse($validated['fajr_date'])->month)
             ->count();
 
@@ -655,6 +664,19 @@ class OfflineSyncController extends Controller
         return response()->json(['freeze' => $freeze], 201);
     }
 
+    private function sessionDevice(User $user, ?string $uid = null): ?UserDevice
+    {
+        $token = $user->currentAccessToken();
+        if ($token instanceof PersonalAccessToken && $token->name !== 'admin-web') {
+            if ($uid !== null && $uid !== $token->name) {
+                return null;
+            }
+            $uid = $token->name;
+        }
+
+        return $uid === null ? $user->activeDevice : $user->devices()->where('is_active', true)->where('device_uid', $uid)->first();
+    }
+
     /**
      * The device signs the raw JSON it queued offline; the request body is that JSON plus the
      * signature fields. Every field that drives a decision must be identical in both.
@@ -665,8 +687,8 @@ class OfflineSyncController extends Controller
         if (! is_array($signed)) {
             return false;
         }
-        foreach (['mosque_id', 'self_checkin', 'ble_sightings', 'assisted_checkins'] as $key) {
-            if (($signed[$key] ?? null) != $request->input($key)) {
+        foreach (['device_uid', 'mosque_id', 'self_checkin', 'ble_sightings', 'assisted_checkins'] as $key) {
+            if (($signed[$key] ?? null) !== $request->input($key)) {
                 return false;
             }
         }
@@ -677,7 +699,7 @@ class OfflineSyncController extends Controller
     /** Records can sync days later, but never before they could have happened. */
     private function captureTimeIsImpossible(CarbonImmutable $capturedUtc): bool
     {
-        $now = now()->utc();
+        $now = CarbonImmutable::now('UTC');
 
         return $capturedUtc->greaterThan($now->addMinutes(5)) || $capturedUtc->lessThan($now->subDays(14));
     }

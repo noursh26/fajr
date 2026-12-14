@@ -75,7 +75,7 @@ class FajrPalette extends ThemeExtension<FajrPalette> {
     surfaceRaised: Color(0xFF1E2A35),
     separator: Color(0x1FFFF2D8),
     label: Color(0xFFFFF6E6),
-    secondaryLabel: Color(0xB3FFF2D8),
+    secondaryLabel: Color(0xC4FFF2D8),
     tertiaryLabel: Color(0x70FFF2D8),
     accent: Color(0xFFF4BB70),
     onAccent: Color(0xFF15242F),
@@ -98,19 +98,19 @@ class FajrPalette extends ThemeExtension<FajrPalette> {
     surfaceRaised: Color(0xFFF6F2EA),
     separator: Color(0x1A15242F),
     label: Color(0xFF15242F),
-    secondaryLabel: Color(0xA815242F),
+    secondaryLabel: Color(0xBE15242F),
     tertiaryLabel: Color(0x6615242F),
     accent: Color(0xFFF4BB70),
     onAccent: Color(0xFF15242F),
-    accentText: Color(0xFF9A5516),
+    accentText: Color(0xFF86450E),
     accentSoft: Color(0x33F4BB70),
-    success: Color(0xFF1E8A5E),
+    success: Color(0xFF126C4A),
     successSoft: Color(0x1F1E8A5E),
-    warning: Color(0xFFA35E12),
+    warning: Color(0xFF85480F),
     warningSoft: Color(0x24F4BB70),
-    danger: Color(0xFFC2412E),
+    danger: Color(0xFFAC3325),
     dangerSoft: Color(0x1AC2412E),
-    info: Color(0xFF2468B8),
+    info: Color(0xFF185CA5),
     infoSoft: Color(0x1A2468B8),
     shadow: Color(0x1F3A2A12),
   );
@@ -166,8 +166,8 @@ class Gap {
 
 /// Corner radii — continuous (superellipse) everywhere; controls are full pills.
 class Radii {
-  static const double card = 28;
-  static const double tile = 22;
+  static const double card = 24;
+  static const double tile = 18;
   static const double field = 18;
   static const double chip = 999;
   static const double sheet = 34;
@@ -175,10 +175,10 @@ class Radii {
 
 /// Motion tokens. Durations stay under 400ms for UI; springs for physical moments.
 class Motion {
-  static const fast = Duration(milliseconds: 160);
-  static const medium = Duration(milliseconds: 260);
-  static const slow = Duration(milliseconds: 420);
-  static const stagger = Duration(milliseconds: 45);
+  static const fast = Duration(milliseconds: 140);
+  static const medium = Duration(milliseconds: 220);
+  static const slow = Duration(milliseconds: 340);
+  static const stagger = Duration(milliseconds: 30);
 
   /// Enter: cubic-bezier(0.22, 1, 0.36, 1)
   static const Curve enter = Cubic(0.22, 1, 0.36, 1);

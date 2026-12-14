@@ -3,6 +3,7 @@ import 'package:fajr_mobile/app/checkin_engine.dart';
 import 'package:fajr_mobile/core/api/fajr_backend.dart';
 import 'package:fajr_mobile/core/api/models.dart';
 import 'package:fajr_mobile/core/ble/mosque_mesh_service.dart';
+import 'package:fajr_mobile/core/location/mosque_fence.dart';
 import 'package:fajr_mobile/core/passkey/passkey_service.dart';
 import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
@@ -154,6 +155,10 @@ class FakeBackend implements FajrBackend {
   Future<void> deletePasskey(int id) async => passkeys.removeWhere((p) => p.$1 == id);
 
   @override
+  Future<PointsSummary?> cachedMyPoints() async => null;
+  @override
+  Future<List<LeaderEntry>?> cachedLeaderboard(String scope) async => null;
+  @override
   Future<PointsSummary> fetchMyPoints() async {
     if (failPoints) throw const BackendException('تعذّر الاتصال بالخادم');
     return PointsSummary(
@@ -265,15 +270,23 @@ class FakeEngine implements CheckinEngine {
     return outcome;
   }
 
-  @override
-  void addPeerSighting(CapturedBleSighting sighting) => calls.add('qr');
-
   bool gpsFix = true;
+  CheckinFailure? failure;
 
   @override
-  Future<bool> prepareGpsOnly() async {
-    calls.add('gps');
-    return gpsFix;
+  Future<int> nowUtcMs() async => DateTime.now().millisecondsSinceEpoch;
+
+  @override
+  Future<void> prepareForFace({
+    required int mosqueId, required int userId, required FajrDayWindow window, CapturedBleSighting? qr,
+  }) async {
+    if (qr != null) {
+      calls.add('qr');
+    } else if (outcome != ProbeOutcome.nearby) {
+      calls.add('gps');
+    }
+    if (failure != null) throw failure!;
+    if (!gpsFix) throw CheckinFailure.missing;
   }
 
   @override
@@ -328,7 +341,7 @@ class FakeEngine implements CheckinEngine {
   }
 
   @override
-  Future<void> saveOwnFace(FaceCapture capture) async => calls.add('saveOwnFace');
+  Future<void> saveOwnFace(FaceCapture capture, {required int userId}) async => calls.add('saveOwnFace');
 }
 
 class FakeVault implements PasskeyVault {
@@ -357,7 +370,7 @@ class FakeVault implements PasskeyVault {
 
 AppServices fakeServices({
   FakeBackend? backend,
-  FakeEngine? engine,
+  CheckinEngine? engine,
   FakeVault? vault,
   UserSession? session,
   FaceCapture? Function(FaceScanMode mode)? onScan,

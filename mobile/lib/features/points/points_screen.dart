@@ -21,6 +21,7 @@ class PointsScreen extends StatefulWidget {
 class _PointsScreenState extends State<PointsScreen> {
   PointsSummary? _data;
   String? _error;
+  int _revision = 0;
 
   @override
   void initState() {
@@ -29,16 +30,23 @@ class _PointsScreenState extends State<PointsScreen> {
   }
 
   Future<void> _load() async {
+    final revision = ++_revision;
+    final api = context.services.backend;
+    if (_data == null) {
+      final last = await api.cachedMyPoints();
+      if (!mounted || revision != _revision) return;
+      if (last != null) setState(() => _data = last);
+    }
     try {
-      final d = await context.services.backend.fetchMyPoints();
-      if (mounted) {
+      final d = await api.fetchMyPoints();
+      if (mounted && revision == _revision) {
         setState(() {
           _data = d;
           _error = null;
         });
       }
     } on BackendException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && revision == _revision) setState(() => _error = e.message);
     }
   }
 
@@ -64,6 +72,7 @@ class _PointsScreenState extends State<PointsScreen> {
                 if (d == null && _error != null)
                   EmptyState(icon: Icons.wifi_off_rounded, title: 'تعذّر تحميل النقاط', message: _error!, actionLabel: 'إعادة المحاولة', onAction: _load),
                 if (d != null) ...[
+                  if (_error != null) RefreshNotice(retry: _load),
                   _PointsHero(d: d),
                   const SizedBox(height: Gap.lg),
                   FadeSlideIn(index: 4, child: _TomorrowCard(d: d)),

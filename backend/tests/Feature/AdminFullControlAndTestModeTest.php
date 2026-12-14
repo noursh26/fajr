@@ -181,7 +181,7 @@ class AdminFullControlAndTestModeTest extends TestCase
         // A student checks in through the real sync endpoint during the practice window.
         $s = $this->student('طالب يجرّب');
         $nowMs = CarbonImmutable::now()->addMinute()->getTimestampMs();
-        $this->actingAs($s, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $this->postOutbox($s, [
             'self_checkin' => ['gps_lat' => 31.9500, 'gps_lng' => 35.9100, 'gps_utc_ms' => $nowMs, 'monotonic_utc_ms' => $nowMs, 'self_face_liveness_score' => 0.95],
         ])->assertOk();
 
@@ -205,6 +205,33 @@ class AdminFullControlAndTestModeTest extends TestCase
         $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')
             ->assertOk()->assertJsonPath('today_checkin', null);
         $this->assertSame(0, (int) StreakState::where('student_id', $s->id)->value('total_points'));
+    }
+
+    public function test_logout_revokes_only_the_current_token(): void
+    {
+        $s = $this->student('طالب');
+        $token = $s->createToken('phone')->plainTextToken;
+        $other = $s->createToken('other')->plainTextToken;
+        $this->withToken($token)->postJson('/api/v1/auth/logout')->assertOk()->assertJsonPath('logged_out', true);
+        $this->app['auth']->forgetGuards();
+        $this->withToken($token)->getJson('/api/v1/points/me')->assertUnauthorized();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($other)->getJson('/api/v1/points/me')->assertOk();
+    }
+
+    public function test_practice_checkin_can_arrive_offline_after_the_window_closes(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-03-10 15:00:00', 'Asia/Amman'));
+        $s = $this->student('طالب');
+        $this->actingAs($this->admin, 'sanctum')->postJson("/api/v1/admin/mosques/{$this->mosque->id}/test-mode", ['minutes' => 30])->assertOk();
+        $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertJsonPath('fajr_schedule_30d.0.is_test', true);
+        $capture = CarbonImmutable::now()->addMinutes(2)->getTimestampMs();
+        $this->travel(35)->minutes();
+        $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertJsonPath('fajr_schedule_30d.0.is_test', false);
+        $this->postOutbox($s, [
+            'self_checkin' => ['gps_lat' => 31.95, 'gps_lng' => 35.91, 'gps_utc_ms' => $capture, 'monotonic_utc_ms' => $capture, 'self_face_liveness_score' => 0.95],
+        ])->assertOk();
+        $this->assertDatabaseHas('checkins', ['student_id' => $s->id, 'is_test' => true]);
     }
 
     public function test_student_cannot_reach_admin_endpoints(): void

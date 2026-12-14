@@ -168,8 +168,8 @@ void main() {
       final platform = _FakeBlePlatform(
         permissions: const BlePermissions(scan: true, connect: true, advertise: false),
         advertisements: const [
-          ('FA1A0001-0000-0099-0000-AABBCCDDEEFF', -62),
-          ('fa1a0001-0000-0098-0000-112233445566', -95), // too far (< -80 dBm)
+          ('FA1A0001-0000-9903-CBF5-AABBCCDDEEFF', -62),
+          ('fa1a0001-0000-9803-cbf5-112233445566', -95), // too far (< -80 dBm)
           ('0000180d-0000-1000-8000-00805f9b34fb', -50), // unrelated BLE device
         ],
       );
@@ -185,7 +185,7 @@ void main() {
       expect(platform.log, isNot(contains('startAdvertising')));
       expect(platform.log, isNot(contains('stopAdvertising')));
       expect(sightings, hasLength(1));
-      expect(sightings.single.ephemeralUuid, 'fa1a0001-0000-0099-0000-aabbccddeeff');
+      expect(sightings.single.ephemeralUuid, 'fa1a0001-0000-9903-cbf5-aabbccddeeff');
       expect(sightings.single.rssi, -62);
     });
 
@@ -200,7 +200,7 @@ void main() {
       final platform = _FakeBlePlatform(
         advertisements: [
           (myUuid, -40), // own advertisement must be ignored
-          ('fa1a0001-0000-0011-0000-112233445566', -65),
+          ('fa1a0001-0000-1103-cbf5-112233445566', -65),
         ],
         throwOnScan: true,
         throwOnStopAdvertising: true,
@@ -217,14 +217,14 @@ void main() {
       expect(platform.lastAdvertisedUuid, myUuid);
       expect(platform.log, containsAllInOrder(['startAdvertising', 'scanAdvertisements', 'stopAdvertising']));
       expect(sightings, hasLength(1));
-      expect(sightings.single.ephemeralUuid, 'fa1a0001-0000-0011-0000-112233445566');
+      expect(sightings.single.ephemeralUuid, 'fa1a0001-0000-1103-cbf5-112233445566');
     });
 
     test('still scans cleanly and skips stopAdvertising when peripheral advertising is unsupported', () async {
       final crypto = _StubTokenService();
       final platform = _FakeBlePlatform(
         advertiseSucceeds: false,
-        advertisements: const [('fa1a0001-0000-0022-0000-112233445566', -70)],
+        advertisements: const [('fa1a0001-0000-2203-cbf5-112233445566', -70)],
       );
       final mesh = MosqueMeshService(crypto, platform: platform);
 
@@ -247,7 +247,7 @@ void main() {
       final crypto = _StubTokenService();
       final platform = _FakeBlePlatform(
         log: log,
-        advertisements: const [('fa1a0001-0000-0011-0000-112233445566', -60)],
+        advertisements: const [('fa1a0001-0000-1103-cbf5-112233445566', -60)],
       );
       final clock = _FakeClock(log: log, throwOnGps: true);
       final engine = DeviceCheckinEngine(
@@ -367,7 +367,7 @@ void main() {
       final stale = await vaultHolding('old');
       final platform = _FakeBlePlatform(advertisements: [
         ((await holder.beaconUuid(slot: slot))!, -60),
-        ('fa1a0001-0000-0011-0000-112233445566', -60),
+        ('fa1a0007-0000-1103-cbf5-112233445566', -60),
       ])
         ..packsByDevice['device-0'] = bytesOf('new');
       Map<String, dynamic>? applied;

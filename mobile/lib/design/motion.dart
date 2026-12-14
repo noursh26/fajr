@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'tokens.dart';
 
-/// Press feedback: scales to 0.96 instantly on touch-down, springs back on release.
+/// Press feedback: scales slightly instantly on touch-down, springs back on release.
 /// Wraps the child in button semantics. The scale is skipped under reduced motion
 /// (the opacity dip stays so feedback is never lost).
 class Pressable extends StatefulWidget {
@@ -25,7 +25,7 @@ class Pressable extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onLongPress,
-    this.pressedScale = 0.96,
+    this.pressedScale = 0.975,
     this.haptic = true,
     this.semanticLabel,
     this.dimWhenDisabled = true,
@@ -50,10 +50,14 @@ class _PressableState extends State<Pressable> {
       button: true,
       enabled: enabled,
       label: widget.semanticLabel,
+      excludeSemantics: widget.semanticLabel != null,
+      onTap: widget.semanticLabel != null ? widget.onTap : null,
+      onLongPress: widget.semanticLabel != null ? widget.onLongPress : null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: enabled ? (_) => _set(true) : null,
         onTapCancel: () => _set(false),
+        onLongPressEnd: (_) => _set(false),
         onTapUp: (_) => _set(false),
         onTap: enabled
             ? () {
@@ -63,12 +67,12 @@ class _PressableState extends State<Pressable> {
             : null,
         onLongPress: widget.onLongPress,
         child: AnimatedScale(
-          scale: _down && !reduced ? widget.pressedScale : 1,
-          duration: _down ? const Duration(milliseconds: 90) : const Duration(milliseconds: 260),
-          curve: _down ? Motion.press : Curves.easeOutBack,
+          scale: enabled && _down && !reduced ? widget.pressedScale : 1,
+          duration: Motion.of(context, _down ? const Duration(milliseconds: 80) : Motion.medium),
+          curve: _down ? Motion.press : Motion.enter,
           child: AnimatedOpacity(
             opacity: !enabled ? (widget.dimWhenDisabled ? 0.45 : 1) : (_down ? 0.86 : 1),
-            duration: const Duration(milliseconds: 120),
+            duration: Motion.of(context, Motion.fast),
             child: widget.child,
           ),
         ),
@@ -77,7 +81,7 @@ class _PressableState extends State<Pressable> {
   }
 }
 
-/// Fade + 14pt rise on first build, staggered by [index]. Used for screen entrances
+/// Fade + 9pt rise on first build, staggered by [index]. Used for screen entrances
 /// (always caused by a navigation the user made). Instant under reduced motion.
 class FadeSlideIn extends StatefulWidget {
   final Widget child;
@@ -89,8 +93,8 @@ class FadeSlideIn extends StatefulWidget {
     super.key,
     required this.child,
     this.index = 0,
-    this.offset = 14,
-    this.duration = const Duration(milliseconds: 420),
+    this.offset = 9,
+    this.duration = Motion.slow,
   });
 
   @override
@@ -105,14 +109,14 @@ class _FadeSlideInState extends State<FadeSlideIn> with SingleTickerProviderStat
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
     if (Motion.reduced(context)) {
+      _started = true;
       _c.value = 1;
-    } else {
-      final delay = Motion.stagger * math.min(widget.index, 8);
+    } else if (!_started) {
+      _started = true;
+      final delay = Motion.stagger * math.min(widget.index, 5);
       Future<void>.delayed(delay, () {
-        if (mounted) _c.forward();
+        if (mounted && !_c.isCompleted) _c.forward();
       });
     }
   }
@@ -163,7 +167,7 @@ class AnimatedNumber extends StatelessWidget {
       builder: (context, v, _) => Text(
         '$prefix${v.round()}$suffix',
         style: style,
-        textDirection: TextDirection.rtl,
+        textDirection: TextDirection.ltr,
       ),
     );
   }

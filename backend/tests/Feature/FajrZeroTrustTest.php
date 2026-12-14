@@ -20,6 +20,7 @@ class FajrZeroTrustTest extends TestCase
     use RefreshDatabase;
 
     private Campaign $campaign;
+
     private Mosque $mosque;
 
     protected function setUp(): void
@@ -116,7 +117,7 @@ class FajrZeroTrustTest extends TestCase
         ];
 
         // Sync honest cluster (mutually saw each other!)
-        $this->actingAs($s1, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $this->postOutbox($s1, [
             'self_checkin' => $baseSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuid2, 'rssi' => -65, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
@@ -124,7 +125,7 @@ class FajrZeroTrustTest extends TestCase
             ],
         ])->assertOk();
 
-        $this->actingAs($s2, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $this->postOutbox($s2, [
             'self_checkin' => $baseSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuid1, 'rssi' => -66, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
@@ -132,7 +133,7 @@ class FajrZeroTrustTest extends TestCase
             ],
         ])->assertOk();
 
-        $res3 = $this->actingAs($s3, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $res3 = $this->postOutbox($s3, [
             'self_checkin' => $baseSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuid1, 'rssi' => -64, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
@@ -146,14 +147,14 @@ class FajrZeroTrustTest extends TestCase
         $this->assertGreaterThan(0.10, $s1->fresh()->effectiveTrustScore());
 
         // Now sync the 2 isolated Sybil cheaters who only saw each other!
-        $this->actingAs($c1, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $this->postOutbox($c1, [
             'self_checkin' => $baseSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuidC2, 'rssi' => -55, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
             ],
         ])->assertOk();
 
-        $resC2 = $this->actingAs($c2, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $resC2 = $this->postOutbox($c2, [
             'self_checkin' => $baseSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuidC1, 'rssi' => -56, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
@@ -190,7 +191,7 @@ class FajrZeroTrustTest extends TestCase
         $today = now($this->mosque->timezone)->toDateString();
         $validTs = $prayer->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
 
-        $res = $this->actingAs($s1, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $res = $this->postOutbox($s1, [
             'assisted_checkins' => [
                 [
                     'student_id' => $s2->id,
@@ -230,7 +231,7 @@ class FajrZeroTrustTest extends TestCase
         }
 
         // Low-trust supervisor 1 records kid -> awaits quorum (0.55 < 1.00)
-        $res1 = $this->actingAs($supLow1, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $res1 = $this->postOutbox($supLow1, [
             'assisted_checkins' => [
                 // Live face of the child (no enrolled face to compare with, so it waits for co-signers).
                 ['student_id' => $kid->id, 'captured_at_utc_ms' => $validTs->getTimestampMs(), 'as_supervisor' => true,
@@ -292,7 +293,7 @@ class FajrZeroTrustTest extends TestCase
 
         [$s1] = $this->createUserWithDevice('متأخر');
 
-        $res = $this->actingAs($s1, 'sanctum')->postJson('/api/v1/sync/outbox', [
+        $res = $this->postOutbox($s1, [
             'self_checkin' => [
                 'gps_lat' => 31.9540,
                 'gps_lng' => 35.9107,

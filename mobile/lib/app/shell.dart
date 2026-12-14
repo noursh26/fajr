@@ -35,7 +35,7 @@ class _AppShellState extends State<AppShell> {
   bool _isSupervisor = false;
 
   List<_Tab> _tabs(bool supervisor) => [
-        _Tab('today', 'اليوم', Icons.wb_twilight_outlined, Icons.wb_twilight_rounded, () => const TodayScreen()),
+        _Tab('today', 'اليوم', Icons.wb_twilight_outlined, Icons.wb_twilight_rounded, () => TodayScreen(active: _index == 0)),
         _Tab('points', 'نقاطي', Icons.stars_outlined, Icons.stars_rounded, () => const PointsScreen()),
         _Tab('leaderboard', 'الترتيب', Icons.emoji_events_outlined, Icons.emoji_events_rounded, () => const LeaderboardScreen()),
         if (supervisor) _Tab('supervisor', 'الإشراف', Icons.shield_outlined, Icons.shield_rounded, () => const SupervisorScreen()),
@@ -73,6 +73,7 @@ class _AppShellState extends State<AppShell> {
         index: _index,
         onChanged: (i) {
           if (i == _index) return;
+          FocusManager.instance.primaryFocus?.unfocus();
           HapticFeedback.selectionClick();
           setState(() {
             _hasSwitched = true;
@@ -137,7 +138,10 @@ class _TabPaneState extends State<_TabPane> with SingleTickerProviderStateMixin 
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduced = Motion.reduced(context);
-    if (_initialized) return;
+    if (_initialized) {
+      if (_reduced && _c.isAnimating) _c.value = widget.active ? 1 : 0;
+      return;
+    }
     _initialized = true;
     if (widget.active && _c.value < 1.0) {
       if (_reduced) {
@@ -214,7 +218,7 @@ class FloatingTabBar extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(16, 0, 16, bottom > 0 ? bottom : 12),
       child: Container(
-        height: 68,
+        height: 70,
         padding: const EdgeInsets.all(6),
         decoration: ShapeDecoration(
           color: p.surfaceRaised,
@@ -227,8 +231,8 @@ class FloatingTabBar extends StatelessWidget {
           return Stack(
             children: [
               AnimatedPositioned(
-                duration: Motion.of(context, const Duration(milliseconds: 380)),
-                curve: Curves.easeOutBack,
+                duration: Motion.of(context, Motion.medium),
+                curve: Motion.move,
                 top: 0,
                 bottom: 0,
                 left: rtl ? null : index * w,
@@ -254,9 +258,9 @@ class FloatingTabBar extends StatelessWidget {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 AnimatedScale(
-                                  scale: i == index ? 1.08 : 1,
+                                  scale: i == index ? 1.04 : 1,
                                   duration: Motion.of(context, Motion.medium),
-                                  curve: Curves.easeOutBack,
+                                  curve: Motion.move,
                                   child: Icon(i == index ? items[i].$3 : items[i].$2,
                                       size: 24, color: i == index ? p.accentText : p.secondaryLabel),
                                 ),
@@ -270,7 +274,7 @@ class FloatingTabBar extends StatelessWidget {
                                     fontWeight: FontWeight.w700,
                                     color: i == index ? p.accentText : p.secondaryLabel,
                                   ),
-                                  child: Text(items[i].$1, maxLines: 1),
+                                  child: FittedBox(fit: BoxFit.scaleDown, child: Text(items[i].$1, maxLines: 1)),
                                 ),
                               ],
                             ),

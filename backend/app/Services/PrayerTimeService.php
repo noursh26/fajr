@@ -60,11 +60,11 @@ class PrayerTimeService
      * Window for any supported prayer: [adhan, adhan + windowMinutes] with the iqamah offset.
      * While the mosque is in test mode, today's window is replaced by the practice window.
      */
-    public function getPrayerWindowForDate(Mosque $mosque, string $localDate, string $prayer = self::FAJR, int $windowMinutes = 30): array
+    public function getPrayerWindowForDate(Mosque $mosque, string $localDate, string $prayer = self::FAJR, int $windowMinutes = 30, ?CarbonInterface $capturedAt = null): array
     {
         $tz = new DateTimeZone($mosque->timezone ?: 'Asia/Amman');
 
-        $test = $this->testWindowFor($mosque, $localDate, $tz);
+        $test = $this->testWindowFor($mosque, $localDate, $tz, $capturedAt);
         if ($test !== null) {
             return $test + ['prayer' => $prayer];
         }
@@ -111,14 +111,19 @@ class PrayerTimeService
      * Practice window opened from the console: starts when the admin pressed "start", the
      * early-bonus cut-off sits at its midpoint, and it closes at the chosen end time.
      */
-    private function testWindowFor(Mosque $mosque, string $localDate, DateTimeZone $tz): ?array
+    private function testWindowFor(Mosque $mosque, string $localDate, DateTimeZone $tz, ?CarbonInterface $capturedAt): ?array
     {
         if (! $mosque->test_mode_started_at || ! $mosque->test_mode_until) {
             return null;
         }
         $start = CarbonImmutable::instance($mosque->test_mode_started_at)->setTimezone($tz);
         $end = CarbonImmutable::instance($mosque->test_mode_until)->setTimezone($tz);
-        if ($end->isPast() || $start->toDateString() !== $localDate) {
+        // Upload can occur after practice ends. Resolve the saved window at
+        // capture time, preserving regular morning records from the same day.
+        $eligible = $capturedAt
+            ? $capturedAt->betweenIncluded($start->subSeconds(self::CLOCK_SYNC_GRACE_SECONDS), $end->addSeconds(self::CLOCK_SYNC_GRACE_SECONDS))
+            : ! $end->isPast();
+        if (! $eligible || $start->toDateString() !== $localDate) {
             return null;
         }
         $iqamah = $start->addSeconds((int) floor($start->diffInSeconds($end) / 2));
@@ -182,7 +187,7 @@ class PrayerTimeService
     {
         $tz = new DateTimeZone($mosque->timezone ?: 'Asia/Amman');
         $localDate = CarbonImmutable::instance($utcTimestamp)->setTimezone($tz)->toDateString();
-        $window = $this->getFajrWindowForDate($mosque, $localDate, $windowMinutes);
+        $window = $this->getPrayerWindowForDate($mosque, $localDate, self::FAJR, $windowMinutes, $utcTimestamp);
 
         $ts = CarbonImmutable::instance($utcTimestamp)->utc();
         $openWithGrace = $window['adhan_utc']->subSeconds(self::CLOCK_SYNC_GRACE_SECONDS);
@@ -216,6 +221,7 @@ class PrayerTimeService
             + cos(deg2rad($lat1)) * cos(deg2rad($lat2))
             * sin($dLng / 2) * sin($dLng / 2);
 
+        $a = max(0.0, min(1.0, $a));
         $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
 
         return round($earthRadius * $c, 2);
