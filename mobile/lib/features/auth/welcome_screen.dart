@@ -72,19 +72,19 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const SizedBox(height: Gap.lg),
-                    const FajrScene(phase: ScenePhase.open, image: BrandArt.welcome, height: 300),
+                    FajrScene(phase: ScenePhase.open, image: BrandArt.welcome, height: (c.maxHeight * 0.35).clamp(150, 300)),
                     const SizedBox(height: Gap.lg),
                     FadeSlideIn(index: 2, child: Text('رجال الفجر', textAlign: TextAlign.center, style: t.displaySmall)),
                     const SizedBox(height: Gap.xs),
                     FadeSlideIn(
                       index: 3,
                       child: Text(
-                        'على الفجر منلتقي.\nسجّل حضورك في المسجد بلمسة، حتى بدون إنترنت.',
+                        'على الفجر منلتقي.\nسجّل حضورك داخل المسجد حتى دون إنترنت.',
                         textAlign: TextAlign.center,
                         style: t.bodyLarge?.copyWith(color: p.secondaryLabel),
                       ),
                     ),
-                    const SizedBox(height: Gap.xxl),
+                    SizedBox(height: c.maxHeight < 700 ? Gap.lg : Gap.xl),
                     if (_passkey != null) ...[
                       FadeSlideIn(
                         index: 4,
@@ -127,7 +127,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                           Icon(Icons.verified_user_rounded, size: 16, color: p.secondaryLabel),
                           const SizedBox(width: 6),
                           Flexible(
-                            child: Text('لا نحفظ صور وجهك أبداً — بصمة رقمية مشفّرة فقط',
+                            child: Text('نحفظ بصمة رقمية مشفّرة دون صور الوجه.',
                                 textAlign: TextAlign.center, style: t.bodySmall?.copyWith(color: p.secondaryLabel)),
                           ),
                         ],

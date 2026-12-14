@@ -44,6 +44,7 @@ class DoorGpsLock {
   final int gpsSatelliteUtcMs;
   final int monotonicUtcMs;
   final bool isMockLocation;
+  final double accuracyM;
 
   const DoorGpsLock({
     required this.latitude,
@@ -51,6 +52,7 @@ class DoorGpsLock {
     required this.gpsSatelliteUtcMs,
     required this.monotonicUtcMs,
     required this.isMockLocation,
+    required this.accuracyM,
   });
 }
 
@@ -135,7 +137,7 @@ class OfflineClockService {
     }
   }
 
-  /// Captures offline GNSS coordinates + GNSS Satellite Atomic UTC + Mock Location flag.
+  /// Captures a current platform location, its timestamp, accuracy and mock flag.
   /// Returns null cleanly if permission or location services are unavailable so BLE
   /// verification is never aborted or crashed.
   Future<DoorGpsLock?> captureDoorGpsPreLock({
@@ -157,18 +159,10 @@ class OfflineClockService {
         return null;
       }
 
-      Position? pos;
-      try {
-        pos = await Geolocator.getCurrentPosition(
-          locationSettings: LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: timeout,
-          ),
-        );
-      } catch (_) {
-        pos = await Geolocator.getLastKnownPosition();
-      }
-      if (pos == null) return null;
+      // Never use a last-known fix here. It can describe a different visit.
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: LocationSettings(accuracy: LocationAccuracy.high, timeLimit: timeout),
+      );
 
       final monoMs = await currentMonotonicUtcMs();
       final gpsMs = pos.timestamp.toUtc().millisecondsSinceEpoch;
@@ -179,6 +173,7 @@ class OfflineClockService {
         gpsSatelliteUtcMs: gpsMs,
         monotonicUtcMs: monoMs,
         isMockLocation: pos.isMocked,
+        accuracyM: pos.accuracy,
       );
     } catch (_) {
       return null;

@@ -8,6 +8,7 @@ import '../../app/app_scope.dart';
 import '../../app/checkin_engine.dart';
 import '../../core/api/models.dart';
 import '../../core/ble/mosque_mesh_service.dart';
+import '../../core/location/mosque_fence.dart';
 import '../../core/sync/offline_outbox_service.dart';
 import '../../core/time/offline_clock_service.dart';
 import '../../design/components.dart';
@@ -42,7 +43,8 @@ enum TodayFlow {
 class TodayScreen extends StatefulWidget {
   /// Clock override for tests/goldens.
   final DateTime Function()? now;
-  const TodayScreen({super.key, this.now});
+  final bool active;
+  const TodayScreen({super.key, this.now, this.active = true});
 
   @override
   State<TodayScreen> createState() => _TodayScreenState();
@@ -61,6 +63,19 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   bool _scheduleLoaded = false;
   Timer? _ticker;
   bool _celebrate = false;
+  bool _refreshing = false;
+  String? _currentDay;
+
+  String get _day => _windowState().active?.fajrDate ?? _now.toIso8601String().substring(0, 10);
+  bool get _saving => _flow == TodayFlow.saving || _flow == TodayFlow.friendSaving;
+
+  @override
+  void didUpdateWidget(TodayScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active && !_saving) _resetFlow();
+    if (widget.active && !oldWidget.active) _load();
+  }
+
 
   /// Why the last automatic check (Bluetooth, then GPS) failed.
   String? _failReason;
@@ -74,7 +89,10 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   int _scanRun = 0;
   int _runId = 0;
 
-  DateTime get _now => widget.now?.call() ?? DateTime.now();
+  final _elapsed = Stopwatch()..start();
+  DateTime? _anchor;
+  int _loadId = 0;
+  DateTime get _now => widget.now?.call() ?? _anchor?.add(_elapsed.elapsed) ?? DateTime.now();
 
   ({FajrDayWindow? active, FajrDayWindow? next}) _windowState() {
     final ms = _now.millisecondsSinceEpoch;
@@ -117,13 +135,37 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    context.services.session.addListener(_sessionChanged);
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
+      if (!mounted || !widget.active) return;
+      if (_scheduleLoaded && _currentDay != _day) {
+        _currentDay = _day;
+        _record = TodayCheckinStatus.none;
+        _celebrate = false;
+        if (!_saving) _resetFlow();
+        _load();
+      }
       setState(() {
         // The window closed mid-way: everything that needs it folds away.
-        if (!_canCheckIn && _flow != TodayFlow.idle && _flow != TodayFlow.saving) _resetFlow();
+        if (!_canCheckIn && _flow != TodayFlow.idle && !_saving) _resetFlow();
       });
     });
+  }
+
+  void _sessionChanged() {
+    if (mounted && context.services.session.session != null) _load();
+  }
+
+  @override
+  void deactivate() {
+    context.services.session.removeListener(_sessionChanged);
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    context.services.session.addListener(_sessionChanged);
   }
 
   @override
@@ -154,44 +196,55 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     final s = context.services;
     final cached = s.session.session ?? _session;
     if (cached == null) return;
-    var session = cached;
+    final load = ++_loadId;
+    _session = cached;
+    final state = s.checkin.todayCheckinState(cached.userId);
+    s.checkin.startAutoSync(_onSyncReport);
+    // Always paint from local storage first, including on resume without a network.
+    try {
+      final results = await Future.wait<Object>([
+        state,
+        s.checkin.pendingCount(),
+        s.backend.cachedSchedule(),
+        s.checkin.nowUtcMs(),
+      ]);
+      if (!mounted || load != _loadId) return;
+      final todayState = results[0] as TodayCheckinState;
+      setState(() {
+        _pending = results[1] as int;
+        _schedule = results[2] as List<FajrDayWindow>;
+        _anchor = DateTime.fromMillisecondsSinceEpoch(results[3] as int);
+        _elapsed..reset()..start();
+        _scheduleLoaded = true;
+        _currentDay = _day;
+        _record = todayState.status;
+        _rejectionReason = todayState.rejectionReason;
+      });
+    } catch (_) {
+      if (!mounted || load != _loadId) return;
+      setState(() => _scheduleLoaded = true);
+    }
     if (network) {
       try {
-        final updated = await s.backend.refreshSession(session);
-        if (!mounted) return;
-        if (s.session.session?.userId == updated.userId) s.session.set(updated);
-        session = updated;
+        final updated = await s.backend.refreshSession(cached);
+        if (!mounted || s.session.session?.token != cached.token) return;
+        s.session.set(updated);
       } catch (_) {
-        // offline — keep the cached pack
+        // Keep the locally rendered state.
       }
+    } else {
+      await _refreshPoints();
     }
-    if (!mounted) return;
-    _session = session;
-    s.checkin.startAutoSync(_onSyncReport);
-
-    final results = await Future.wait<Object?>([
-      s.checkin.todayCheckinState(session.userId),
-      s.checkin.pendingCount(),
-      s.backend.cachedSchedule(),
-    ]);
-    if (!mounted) return;
-    final todayState = results[0] as TodayCheckinState;
-    setState(() {
-      _pending = results[1] as int;
-      _schedule = results[2] as List<FajrDayWindow>;
-      _scheduleLoaded = true;
-      _record = todayState.status;
-      _rejectionReason = todayState.rejectionReason;
-    });
-    await _refreshPoints();
   }
 
   Future<void> _refreshPoints() async {
     final s = context.services;
     if (s.session.session == null) return;
+    final day = _day;
+    final load = _loadId;
     try {
       final pts = await s.backend.fetchMyPoints();
-      if (!mounted) return;
+      if (!mounted || load != _loadId || day != _day) return;
       setState(() {
         _points = pts;
         if (pts.attendedToday) {
@@ -205,10 +258,11 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _onSyncReport(OutboxSyncReport report) async {
+    if (!mounted) return;
     await _refreshPending();
     if (!mounted) return;
     final self = report.selfOutcome;
-    if (self != null) {
+    if (self != null && _day == self.fajrDate) {
       setState(() {
         if (self.isApproved) {
           _record = TodayCheckinStatus.approved;
@@ -226,8 +280,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         HapticFeedback.heavyImpact();
         await _refreshPoints();
       }
-      return;
     }
+    if (!mounted) return;
     final rejectedAssist = report.assistedOutcomes.where((a) => a.isRejected).toList();
     if (rejectedAssist.isNotEmpty) {
       showFajrToast(
@@ -241,47 +295,51 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 
   Future<void> _refreshPending() async {
     if (!mounted) return;
-    final c = await context.services.checkin.pendingCount();
-    if (mounted) setState(() => _pending = c);
+    try {
+      final c = await context.services.checkin.pendingCount();
+      if (mounted) setState(() => _pending = c);
+    } catch (_) {
+      // A badge read error does not invalidate a committed record.
+    }
   }
 
   // ───────────────────────── Self check-in ─────────────────────────
 
-  /// One tap: Bluetooth first; if nobody answers (or Bluetooth is off) GPS takes over on its
-  /// own; if a step succeeds the circle becomes the face scan at once.
-  Future<void> _startCheckin() async {
+  Future<void> _startCheckin({CapturedBleSighting? qr}) async {
     final s = context.services;
-    final session = s.session.session ?? _session;
-    if (session == null || !_canCheckIn) return;
+    final session = s.session.session;
+    final window = _windowState().active;
+    if (!widget.active || session == null || window == null || _recorded) return;
+    if (qr == null && _flow != TodayFlow.idle && _flow != TodayFlow.failed) return;
     HapticFeedback.mediumImpact();
     final run = ++_runId;
     setState(() {
-      _flow = TodayFlow.bluetooth;
+      _flow = qr == null ? TodayFlow.bluetooth : TodayFlow.gps;
       _failReason = null;
-      _record = _record == TodayCheckinStatus.rejected ? TodayCheckinStatus.none : _record;
+      _record = TodayCheckinStatus.none;
       _rejectionReason = null;
     });
-    final outcome = await s.checkin.probe(mosqueId: session.mosqueId, userId: session.userId);
-    if (!mounted || run != _runId) return;
-    if (outcome == ProbeOutcome.nearby) {
+    try {
+      if (qr == null) {
+        await s.checkin.probe(mosqueId: session.mosqueId, userId: session.userId);
+        if (!mounted || run != _runId) return;
+        setState(() => _flow = TodayFlow.gps);
+      }
+      await s.checkin.prepareForFace(
+        mosqueId: session.mosqueId, userId: session.userId, window: window, qr: qr,
+      );
+      if (!mounted || run != _runId || s.session.session?.token != session.token) return;
+      if (!_canCheckIn || _recorded) {
+        setState(_resetFlow);
+        return;
+      }
       _openSelfFace();
-      return;
-    }
-    setState(() => _flow = TodayFlow.gps);
-    final started = DateTime.now();
-    final ok = await s.checkin.prepareGpsOnly();
-    // Let the GPS animation be seen even when the answer is instant.
-    final shown = DateTime.now().difference(started);
-    final minimum = Motion.of(context, const Duration(milliseconds: 900));
-    if (shown < minimum) await Future.delayed(minimum - shown);
-    if (!mounted || run != _runId) return;
-    if (ok) {
-      _openSelfFace();
-    } else {
-      HapticFeedback.heavyImpact();
+    } catch (error) {
+      if (!mounted || run != _runId) return;
+      HapticFeedback.mediumImpact();
       setState(() {
         _flow = TodayFlow.failed;
-        _failReason = outcome == ProbeOutcome.bluetoothOff ? 'البلوتوث مطفأ ولم يتوفر موقعك' : 'لم نجد أحداً حولك ولم يتوفر موقعك';
+        _failReason = error is CheckinFailure ? error.message : 'تعذّر قراءة الموقع. حاول مجددًا.';
       });
     }
   }
@@ -298,27 +356,23 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   Future<void> _onSelfFace(FaceCapture capture) async {
     final s = context.services;
     final session = s.session.session ?? _session;
-    if (session == null || !mounted) return;
+    if (session == null || !mounted || _flow != TodayFlow.face || !_canCheckIn || _recorded) return;
     final run = _runId;
     setState(() => _flow = TodayFlow.saving);
     try {
       await s.checkin.saveSelfCheckin(mosqueId: session.mosqueId, userId: session.userId, liveness: capture.livenessScore);
-      HapticFeedback.mediumImpact();
-      final latest = await s.checkin.todayCheckinState(session.userId);
-      await _refreshPending();
       if (!mounted || run != _runId) return;
+      HapticFeedback.mediumImpact();
       setState(() {
         _flow = TodayFlow.idle;
-        _record = latest.status == TodayCheckinStatus.none ? TodayCheckinStatus.savedLocally : latest.status;
-        _rejectionReason = latest.rejectionReason;
-        if (_record == TodayCheckinStatus.approved) _celebrate = true;
+        if (_record == TodayCheckinStatus.none) _record = TodayCheckinStatus.savedLocally;
       });
-    } catch (_) {
-      if (!mounted) return;
+      unawaited(_refreshPending());
+    } catch (error) {
+      if (!mounted || run != _runId) return;
       setState(() {
-        _flow = TodayFlow.face;
-        _scanRun++;
-        _face = const FaceRingStatus(steps: [], text: 'تعذّر الحفظ — أعد المسح');
+        _flow = TodayFlow.failed;
+        _failReason = error is CheckinFailure ? error.message : 'تعذّر الحفظ على الهاتف. تحقّق من مساحة التخزين.';
       });
     }
   }
@@ -337,12 +391,11 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 
   void _onQrScanned(CapturedBleSighting sighting) {
     if (!_canCheckIn || _flow != TodayFlow.qr) return;
-    context.services.checkin.addPeerSighting(sighting);
     if (_recorded) {
       setState(_resetFlow);
       return;
     }
-    _openSelfFace();
+    _startCheckin(qr: sighting);
   }
 
   // ───────────────────────── Friend ─────────────────────────
@@ -350,7 +403,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   Future<void> _openFriend() async {
     if (!_canCheckIn) return;
     final target = await pickFriend(context);
-    if (target == null || !mounted || !_canCheckIn) return;
+    if (target == null || !mounted || !widget.active || !_canCheckIn) return;
     HapticFeedback.lightImpact();
     setState(() {
       _runId++;
@@ -368,7 +421,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     final session = s.session.session ?? _session;
     final target = _friend;
     if (session == null || target == null) return 'تعذّر التحقق';
+    final run = _runId;
     final v = await s.checkin.verifyPeerFace(target: target, capture: c, recorderId: session.userId, asSupervisor: session.isSupervisor);
+    if (!mounted || run != _runId || _flow != TodayFlow.friendFace) return 'توقّف التحقق';
     _friendVerdict = v;
     if (v.isBlocked && mounted) setState(() => _friendError = v.message);
     return v.isBlocked ? v.message : null;
@@ -379,7 +434,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     final session = s.session.session ?? _session;
     final target = _friend;
     final verdict = _friendVerdict;
-    if (session == null || target == null || verdict == null || verdict.isBlocked || !mounted) return;
+    if (session == null || target == null || verdict == null || verdict.isBlocked || !mounted || !_canCheckIn || _flow != TodayFlow.friendFace) return;
     final run = _runId;
     setState(() => _flow = TodayFlow.friendSaving);
     try {
@@ -397,7 +452,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
       await Future.delayed(Motion.of(context, const Duration(milliseconds: 2600)) + const Duration(milliseconds: 400));
       if (mounted && run == _runId && _flow == TodayFlow.friendDone) setState(_resetFlow);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || run != _runId) return;
       setState(() {
         _flow = TodayFlow.friendFace;
         _scanRun++;
@@ -410,6 +465,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.active) return const SizedBox.shrink();
     final p = FajrPalette.of(context);
     final live = context.services.session.session;
     if (live != null) _session = live;
@@ -427,7 +483,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         left: 0,
         right: 0,
         height: math.min(media.size.width * 16 / 9, media.size.height * 0.9),
-        child: _Backdrop(phase: phase, image: _sceneImage(phase)),
+        child: RepaintBoundary(child: _Backdrop(phase: phase, image: _sceneImage(phase))),
       ),
       Positioned.fill(
         child: LayoutBuilder(builder: (context, c) {
@@ -437,17 +493,14 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           // Inside the shell the floating tab bar is already in the bottom padding (extendBody).
           final tabBar = math.max(media.padding.bottom + Gap.sm, Gap.lg);
           final top = media.padding.top;
-          // The circle sits exactly in the middle of the screen. It is as wide as the screen
-          // allows, and only shrinks if the header above or the text and buttons below
-          // would not fit around it.
-          final mid = c.maxHeight / 2;
-          final room = math.min(
-            mid - (top + headerH + Gap.md),
-            mid - (tabBar + actionsH + statusH + Gap.lg + Gap.sm),
-          );
-          final dial = math.max(180.0, math.min(math.min(c.maxWidth - Gap.md * 2, 460.0), room * 2));
+          // Keep the tap targets at full size. Short landscape windows can scroll.
+          final above = top + headerH + Gap.md;
+          final footer = tabBar + actionsH + statusH + Gap.lg + Gap.sm;
+          final height = math.max(c.maxHeight, above + 196 + footer);
+          final dial = math.min(math.min(c.maxWidth - Gap.md * 2, 460.0), height - above - footer);
+          final mid = (height / 2).clamp(above + dial / 2, height - footer - dial / 2 + 0.001);
           final below = mid + dial / 2;
-          return Stack(children: [
+          return SingleChildScrollView(child: SizedBox(height: height, child: Stack(children: [
             Positioned(top: top, left: 0, right: 0, height: headerH, child: _header(p, session, window)),
             Positioned(
               top: mid - dial / 2,
@@ -463,20 +516,13 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
               left: 0,
               right: 0,
               bottom: tabBar,
-              child: LayoutBuilder(builder: (context, box) {
-                final need = statusH + Gap.xs + actionsH;
-                final column = Column(children: [
-                  SizedBox(height: statusH, child: _statusLine(p, window)),
-                  const Spacer(),
-                  SizedBox(height: actionsH, child: _actions(p)),
-                ]);
-                // Very small screens with large text: scale the words and buttons down
-                // rather than push the circle off-centre.
-                if (box.maxHeight >= need) return column;
-                return FittedBox(child: SizedBox(width: box.maxWidth, height: need, child: column));
-              }),
+              child: Column(children: [
+                SizedBox(height: statusH, child: _statusLine(p, window)),
+                const Spacer(),
+                SizedBox(height: actionsH, child: _actions(p)),
+              ]),
             ),
-          ]);
+          ])));
         }),
       ),
     ]);
@@ -520,7 +566,13 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                           child: Text('$_pending بانتظار المزامنة',
                               style: t.labelMedium?.copyWith(color: p.label), maxLines: 1, overflow: TextOverflow.ellipsis),
                         )
-                      : const SizedBox.shrink(key: ValueKey('none')),
+                      : _Chip(
+                          key: const ValueKey('mosque'),
+                          icon: Icons.mosque_rounded,
+                          color: p.accentText,
+                          child: Text(session.mosqueName, style: t.labelMedium?.copyWith(color: p.label),
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
             ),
           ),
         ),
@@ -558,9 +610,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         case TodayFlow.idle || TodayFlow.bluetooth || TodayFlow.gps || TodayFlow.failed:
           if (_flow == TodayFlow.idle && _recorded) {
             ring = DialRing.full;
-            color = p.success;
+            color = _record == TodayCheckinStatus.approved ? p.success : p.accent;
             child = _DoneFace(status: _record);
-            key = 'done';
+            key = 'done-${_record.name}';
           } else if (_flow == TodayFlow.idle && _record == TodayCheckinStatus.rejected) {
             ring = DialRing.full;
             color = p.danger;
@@ -592,6 +644,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           ring = DialRing.face;
           color = _face.problem ? p.warning : p.success;
           face = _face;
+          final run = _runId;
           final friend = _flow == TodayFlow.friendFace;
           child = context.services.faceRing(
             context,
@@ -600,7 +653,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
               validator: friend ? _validateFriend : context.services.checkin.validateOwnFace,
               onCaptured: friend ? _onFriendFace : _onSelfFace,
               onStatus: (st) {
-                if (mounted && st != _face) setState(() => _face = st);
+                if (mounted && run == _runId && st != _face) setState(() => _face = st);
               },
             ),
           );
@@ -639,12 +692,12 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         face: face,
         glass: true,
         child: AnimatedSwitcher(
-          duration: Motion.of(context, const Duration(milliseconds: 420)),
+          duration: Motion.of(context, Motion.medium),
           switchInCurve: Motion.enter,
           switchOutCurve: Curves.easeIn,
           transitionBuilder: (c, a) => FadeTransition(
             opacity: a,
-            child: ScaleTransition(scale: Tween(begin: 0.88, end: 1.0).animate(a), child: c),
+            child: ScaleTransition(scale: Tween(begin: 0.96, end: 1.0).animate(a), child: c),
           ),
           child: KeyedSubtree(key: ValueKey(key), child: child),
         ),
@@ -672,7 +725,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     String? recordSub() => switch (_record) {
           TodayCheckinStatus.approved => 'تقبّل الله طاعتك',
           TodayCheckinStatus.pendingApproval => 'تُضاف النقاط عند اكتمال النصاب',
-          TodayCheckinStatus.savedLocally => 'يُعتمد بعد المزامنة مع الخادم',
+          TodayCheckinStatus.savedLocally => 'سنرسله تلقائيًا عند عودة الاتصال',
           TodayCheckinStatus.rejected => OfflineOutboxService.describeRejectionReason(_rejectionReason),
           TodayCheckinStatus.none => null,
         };
@@ -684,7 +737,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         color = _record == TodayCheckinStatus.rejected ? p.danger : (_record == TodayCheckinStatus.approved ? p.success : p.accentText);
       } else if (!_scheduleLoaded) {
         sub = 'نقرأ مواقيت الصلاة…';
-      } else if (_schedule.isEmpty) {
+      } else if (window.next == null) {
         title = 'التسجيل غير متاح الآن';
         sub = 'افتح التطبيق متصلاً بالإنترنت مرة لتنزيل المواقيت';
       }
@@ -710,7 +763,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           title = _face.text;
           color = _face.problem ? p.warning : p.accentText;
         case TodayFlow.saving || TodayFlow.friendSaving:
-          title = 'نوقّع التسجيل…';
+          title = 'نحفظ حضورك على الهاتف…';
         case TodayFlow.qr:
           title = _qrMine ? 'دع صديقك يمسح رمزك' : 'وجّه الكاميرا لرمز صديقك';
         case TodayFlow.friendFace:
@@ -752,7 +805,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                   if (title != null && title.isNotEmpty && sub != null && sub.isNotEmpty) const SizedBox(height: Gap.xxs),
                   if (sub != null && sub.isNotEmpty)
                     Text(sub,
-                        style: t.bodyMedium?.copyWith(color: p.accentText.withValues(alpha: 0.8)),
+                        style: t.bodyMedium?.copyWith(color: p.label, height: 1.45),
                         textAlign: TextAlign.center,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis),
@@ -765,9 +818,29 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _updatePack() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    await _load(network: true);
+    if (!mounted) return;
+    setState(() {
+      _refreshing = false;
+      if (_flow == TodayFlow.failed) _resetFlow();
+    });
+    if (!_canCheckIn && _windowState().next == null) {
+      showFajrToast(context, 'تعذّر تحديث المواقيت. تحقّق من الاتصال وأعد المحاولة.', error: true);
+    }
+  }
+
   Widget _actions(FajrPalette p) {
     final Widget row;
-    if (!_canCheckIn) {
+    if ((_scheduleLoaded && !_canCheckIn && _windowState().next == null) ||
+        (_flow == TodayFlow.failed && _failReason == CheckinFailure.missingMosque.message)) {
+      row = Center(key: const ValueKey('refresh'), child: FajrButton(
+        label: 'تحديث بيانات المسجد', icon: Icons.refresh_rounded, compact: true, expand: false,
+        loading: _refreshing, onPressed: _refreshing ? null : _updatePack,
+      ));
+    } else if (!_canCheckIn) {
       row = const SizedBox.shrink(key: ValueKey('none'));
     } else {
       switch (_flow) {
@@ -789,7 +862,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
             const SizedBox(width: Gap.xs),
             FajrIconButton(icon: Icons.close_rounded, semanticLabel: 'إغلاق', onPressed: () => setState(_resetFlow)),
           ]);
-        case TodayFlow.face || TodayFlow.friendFace:
+        case TodayFlow.bluetooth || TodayFlow.gps || TodayFlow.face || TodayFlow.friendFace:
           row = Center(
             key: const ValueKey('cancel'),
             child: _ActionPill(icon: Icons.close_rounded, label: 'إلغاء', onTap: () => setState(_resetFlow), compact: true),
@@ -947,7 +1020,7 @@ class _OpenFace extends StatelessWidget {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Semantics(
-              label: 'تُغلق النافذة بعد $digits',
+              label: 'ينتهي التسجيل بعد $digits',
               child: ExcludeSemantics(
                 child: AnimatedScale(
                   // While the phone checks, the clock steps back: the button is what matters.
@@ -971,7 +1044,7 @@ class _OpenFace extends StatelessWidget {
                               fontFeatures: const [FontFeature.tabularFigures()]),
                         ),
                       ),
-                      Text(window.isTest ? 'تجربة · تُغلق بعدها' : 'تُغلق النافذة',
+                      Text(window.isTest ? 'وقت التجربة المتبقي' : 'الوقت المتبقي للتسجيل',
                           style: Theme.of(context).textTheme.labelMedium?.copyWith(color: ink.withValues(alpha: 0.8))),
                     ]),
                   ),
@@ -1000,20 +1073,19 @@ class _DoneFace extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
+    final (icon, label, tint) = switch (status) {
+      TodayCheckinStatus.approved => (Icons.verified_rounded, 'تم اعتماد الحضور', p.success),
+      TodayCheckinStatus.pendingApproval => (Icons.hourglass_top_rounded, 'بانتظار الاعتماد', p.accentText),
+      _ => (Icons.mobile_friendly_rounded, 'محفوظ على الهاتف', p.accentText),
+    };
     return Semantics(
-      label: status == TodayCheckinStatus.approved ? 'تم اعتماد الحضور' : 'سُجّل الحضور',
+      label: label,
       child: PopIn(
         child: DecoratedBox(
-          decoration: BoxDecoration(shape: BoxShape.circle, color: p.success.withValues(alpha: 0.9)),
-          child: LayoutBuilder(
-            builder: (context, c) => Center(
-              child: Icon(
-                status == TodayCheckinStatus.approved ? Icons.verified_rounded : Icons.check_rounded,
-                size: c.maxWidth * 0.42,
-                color: Colors.white,
-              ),
-            ),
-          ),
+          decoration: BoxDecoration(shape: BoxShape.circle, color: p.surface.withValues(alpha: 0.86)),
+          child: LayoutBuilder(builder: (context, c) => Center(
+            child: Icon(icon, size: c.maxWidth * 0.38, color: tint),
+          )),
         ),
       ),
     );

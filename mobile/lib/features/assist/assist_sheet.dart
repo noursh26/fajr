@@ -29,6 +29,9 @@ class _AssistSheetState extends State<AssistSheet> {
   /// A regular member vouches for a friend only while they themselves were checked in today:
   /// the server only counts witnesses who are present.
   bool? _selfPresent;
+  int _revision = 0;
+  bool _searching = true;
+  bool _unavailable = false;
 
   @override
   void initState() {
@@ -41,7 +44,13 @@ class _AssistSheetState extends State<AssistSheet> {
     final s = context.services;
     final session = s.session.session;
     if (session == null) return;
-    final present = session.isSupervisor || await s.checkin.checkedInToday(session.userId);
+    bool present;
+    try {
+      present = session.isSupervisor || await s.checkin.checkedInToday(session.userId);
+    } catch (_) {
+      if (mounted) setState(() => _unavailable = true);
+      return;
+    }
     if (mounted) setState(() => _selfPresent = present);
   }
 
@@ -55,8 +64,17 @@ class _AssistSheetState extends State<AssistSheet> {
     final s = context.services;
     final session = s.session.session;
     if (session == null) return;
-    final rows = await s.checkin.searchRoster(q, excludeId: session.userId);
-    if (mounted) setState(() => _results = rows);
+    final revision = ++_revision;
+    if (!_searching) setState(() => _searching = true);
+    try {
+      final rows = await s.checkin.searchRoster(q.trim(), excludeId: session.userId);
+      if (mounted && revision == _revision) setState(() {
+        _results = rows;
+        _searching = false;
+      });
+    } catch (_) {
+      if (mounted && revision == _revision) setState(() => _unavailable = true);
+    }
   }
 
   @override
@@ -78,7 +96,11 @@ class _AssistSheetState extends State<AssistSheet> {
         Text('سجّل لصديق', style: t.headlineSmall),
         const SizedBox(height: 4),
         Text('اختره، ثم وجّه الكاميرا إلى وجهه في الدائرة.', style: t.bodyMedium),
-        if (_selfPresent == false) ...[
+        if (_unavailable)
+          const Text('تعذّر قراءة بيانات المسجد. أغلق النافذة وحاول مجددًا.')
+        else if (_selfPresent == null)
+          const Padding(padding: EdgeInsets.all(Gap.lg), child: Center(child: CircularProgressIndicator.adaptive()))
+        else if (_selfPresent == false) ...[
           const SizedBox(height: Gap.md),
           EmptyState(
             icon: Icons.how_to_reg_rounded,
@@ -90,7 +112,11 @@ class _AssistSheetState extends State<AssistSheet> {
         FajrTextField(controller: _search, label: 'ابحث بالاسم', icon: Icons.search_rounded, onChanged: _query),
         const SizedBox(height: Gap.md),
         Flexible(
-          child: _results.isEmpty
+          child: _searching
+              ? const Center(child: CircularProgressIndicator.adaptive())
+              : _results.isEmpty && _search.text.trim().isNotEmpty
+              ? const EmptyState(icon: Icons.search_off_rounded, title: 'لم نجد هذا الاسم', message: 'جرّب جزءًا من الاسم.')
+              : _results.isEmpty
               ? const EmptyState(
                   icon: Icons.groups_rounded,
                   title: 'لا يوجد طلاب',

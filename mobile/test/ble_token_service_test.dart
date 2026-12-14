@@ -5,6 +5,20 @@ void main() {
   group('BleTokenService & Face Math', () {
     final service = BleTokenService();
 
+    test('QR and BLE reject other mosques, old slots and the same account, including slot rollover', () async {
+      final code = await service.generateRotatingBleUuid(
+        seedHex: 'ab' * 32, mosqueId: 7, userId: 14, unixSecondsUtc: 0xFFFFFF * 15,
+      );
+      bool matches(int slot, {int user = 3, int mosque = 7}) =>
+          BleTokenService.matchesPeerHeader(code, mosqueId: mosque, userId: user, slot: slot);
+      expect(matches(0xFFFFFF), isTrue);
+      expect(matches(0x1000001), isTrue);
+      expect(matches(0x1000002), isFalse);
+      expect(matches(0xFFFFFF, user: 14), isFalse);
+      expect(matches(0xFFFFFF, mosque: 8), isFalse);
+      expect(BleTokenService.matchesPeerHeader('fa1a', mosqueId: 7, userId: 3, slot: 1), isFalse);
+    });
+
     test('generates valid 16-byte Rotating BLE Service UUID starting with fa1a', () async {
       const seedHex =
           '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';

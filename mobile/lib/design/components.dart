@@ -40,12 +40,12 @@ class FajrButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final (bg, fg) = switch (style) {
-      FajrButtonStyle.filled => (success ? p.success : p.accent, p.onAccent),
+      FajrButtonStyle.filled => (success ? p.success : p.accent, success ? Theme.of(context).colorScheme.onSecondary : p.onAccent),
       FajrButtonStyle.tinted => (success ? p.successSoft : p.accentSoft, success ? p.success : p.accentText),
       FajrButtonStyle.plain => (Colors.transparent, p.accentText),
       FajrButtonStyle.destructive => (p.dangerSoft, p.danger),
     };
-    final height = compact ? 44.0 : 56.0;
+    final height = compact ? 48.0 : 56.0;
     final busy = loading || success;
     // Disabled: the same colours, mixed with the page instead of faded, so the button stays
     // solid (opaque) over photos and stays readable.
@@ -75,7 +75,8 @@ class FajrButton extends StatelessWidget {
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
+              textAlign: TextAlign.center,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontFamily: 'NotoSansArabic', fontFamilyFallback: const ['Roboto'], fontSize: compact ? 15 : 17, fontWeight: FontWeight.w700, color: solidFg, height: 1.2),
             ),
@@ -86,15 +87,15 @@ class FajrButton extends StatelessWidget {
 
     return Pressable(
       onTap: busy ? null : onPressed,
-      semanticLabel: label,
+      semanticLabel: loading ? '$label، جارٍ التنفيذ' : success ? '$label، تمّ' : label,
       haptic: style != FajrButtonStyle.plain,
       dimWhenDisabled: style == FajrButtonStyle.plain,
       child: AnimatedContainer(
         duration: Motion.of(context, Motion.medium),
         curve: Motion.enter,
-        height: height,
+        constraints: BoxConstraints(minHeight: height),
         width: expand ? double.infinity : null,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 18 : 24),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 22, vertical: 8),
         decoration: ShapeDecoration(color: solidBg, shape: const StadiumBorder()),
         alignment: Alignment.center,
         child: SwapTransition(child: content),
@@ -156,7 +157,7 @@ class FajrCard extends StatelessWidget {
       decoration: ShapeDecoration(
         color: gradient == null ? (color ?? p.surface) : null,
         gradient: gradient,
-        shape: continuous(radius),
+        shape: continuous(radius, side: BorderSide(color: p.separator, width: 0.6)),
         shadows: isLight ? [BoxShadow(color: p.shadow, blurRadius: 24, offset: const Offset(0, 8), spreadRadius: -8)] : null,
       ),
       child: Padding(padding: padding, child: child),
@@ -319,7 +320,9 @@ class FajrTextField extends StatelessWidget {
             color: p.surface,
             shape: continuous(Radii.field, side: BorderSide(color: hasError ? p.danger : p.separator, width: hasError ? 1.5 : 1)),
           ),
-          child: TextField(
+          child: Semantics(
+            label: label,
+            child: TextField(
             controller: controller,
             autofocus: autofocus,
             keyboardType: keyboardType,
@@ -335,8 +338,13 @@ class FajrTextField extends StatelessWidget {
               hintStyle: TextStyle(color: p.secondaryLabel, fontSize: 17),
               prefixIcon: icon == null ? null : Icon(icon, color: p.secondaryLabel, size: 22),
               border: InputBorder.none,
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(Radii.field),
+                borderSide: BorderSide(color: hasError ? p.danger : p.accentText, width: 1.8),
+              ),
               contentPadding: const EdgeInsets.symmetric(horizontal: Gap.md, vertical: 16),
             ),
+          ),
           ),
         ),
         AnimatedSize(
@@ -348,7 +356,7 @@ class FajrTextField extends StatelessWidget {
                   child: Row(children: [
                     Icon(Icons.error_rounded, size: 16, color: p.danger),
                     const SizedBox(width: 6),
-                    Expanded(child: Text(error!, style: TextStyle(fontSize: 13, color: p.danger, fontWeight: FontWeight.w700))),
+                    Expanded(child: Semantics(liveRegion: true, child: Text(error!, style: TextStyle(fontSize: 13, color: p.danger, fontWeight: FontWeight.w700)))),
                   ]),
                 )
               : const SizedBox(width: double.infinity),
@@ -375,7 +383,7 @@ class StatusPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[Icon(icon, size: 14, color: color), const SizedBox(width: 4)],
-          Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color, height: 1.2)),
+          Flexible(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color, height: 1.35))),
         ],
       ),
     );
@@ -395,8 +403,8 @@ class FajrSegmented<T> extends StatelessWidget {
     final p = FajrPalette.of(context);
     final index = segments.indexWhere((s) => s.$1 == value);
     return Container(
-      height: 44,
-      padding: const EdgeInsets.all(4),
+      height: 50,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       decoration: ShapeDecoration(color: p.surfaceRaised, shape: const StadiumBorder()),
       child: LayoutBuilder(builder: (context, c) {
         final w = c.maxWidth / segments.length;
@@ -435,9 +443,9 @@ class FajrSegmented<T> extends StatelessWidget {
                               fontFamily: 'NotoSansArabic', fontFamilyFallback: const ['Roboto'],
                               fontSize: 14,
                               fontWeight: s.$1 == value ? FontWeight.w700 : FontWeight.w400,
-                              color: s.$1 == value ? p.label : p.secondaryLabel,
+                              color: s.$1 == value ? p.accentText : p.secondaryLabel,
                             ),
-                            child: Text(s.$2, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            child: FittedBox(fit: BoxFit.scaleDown, child: Text(s.$2, maxLines: 1)),
                           ),
                         ),
                       ),
@@ -611,4 +619,24 @@ void showFajrToast(BuildContext context, String message, {IconData icon = Icons.
         duration: const Duration(seconds: 3),
       ),
     );
+}
+
+/// Keep usable results on screen and make a failed refresh visible.
+class RefreshNotice extends StatelessWidget {
+  final VoidCallback retry;
+  const RefreshNotice({super.key, required this.retry});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Padding(
+      padding: const EdgeInsets.only(bottom: Gap.sm),
+      child: Row(children: [
+        Icon(Icons.cloud_off_rounded, size: 20, color: FajrPalette.of(context).secondaryLabel),
+        const SizedBox(width: Gap.xs),
+        Expanded(child: Text('نعرض آخر بيانات متاحة', style: Theme.of(context).textTheme.bodyMedium)),
+        TextButton(onPressed: retry, child: const Text('تحديث')),
+      ]),
+    ),
+  );
 }

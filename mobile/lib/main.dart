@@ -31,12 +31,12 @@ void fajrBackgroundDispatcher() {
       final parsed = (jsonDecode(rawSession) as Map).cast<String, dynamic>();
       final token = parsed['token'] as String?;
       final userId = (parsed['user_id'] as num?)?.toInt();
-      if (token == null || token.isEmpty) return true;
+      if (token == null || token.isEmpty || userId == null) return true;
 
       final outbox = OfflineOutboxService(apiBaseUrl: _apiUrl, crypto: BleTokenService());
-      outbox.setAuthToken(token);
+      outbox.setAuthToken(token, userId: userId);
       final report = await outbox.flushOutboxDetailed();
-      if (report.selfOutcome != null && userId != null) {
+      if (report.selfOutcome != null) {
         await DeviceCheckinEngine.persistSyncedSelfOutcome(userId: userId, outcome: report.selfOutcome!);
       }
       return true;

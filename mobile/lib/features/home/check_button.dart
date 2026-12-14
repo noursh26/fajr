@@ -40,7 +40,7 @@ class CheckButton extends StatelessWidget {
     final p = FajrPalette.of(context);
     final busy = glyph == CheckGlyph.bluetooth || glyph == CheckGlyph.gps;
     final bg = glyph == CheckGlyph.retry ? p.danger : p.accent;
-    final fg = glyph == CheckGlyph.retry ? Colors.white : p.onAccent;
+    final fg = glyph == CheckGlyph.retry ? Theme.of(context).colorScheme.onError : p.onAccent;
     final icon = size * 0.3;
     final label = Text(
       _label,
@@ -48,7 +48,7 @@ class CheckButton extends StatelessWidget {
       style: TextStyle(fontFamily: 'NotoSansArabic', fontWeight: FontWeight.w700, fontSize: (size * 0.105).clamp(12.0, 17.0), color: fg, height: 1.2),
     );
     final Widget face = switch (glyph) {
-      CheckGlyph.start => Icon(Icons.fingerprint_rounded, size: icon, color: fg),
+      CheckGlyph.start => Icon(Icons.how_to_reg_rounded, size: icon, color: fg),
       CheckGlyph.retry => Icon(Icons.refresh_rounded, size: icon, color: fg),
       CheckGlyph.bluetooth => _Looping(
           period: const Duration(milliseconds: 1400),
@@ -68,7 +68,7 @@ class CheckButton extends StatelessWidget {
 
     return Semantics(
       button: true,
-      enabled: onTap != null,
+      enabled: !busy && onTap != null,
       label: busy ? (glyph == CheckGlyph.bluetooth ? 'نتحقق عبر البلوتوث' : 'نتحقق عبر GPS') : _label,
       child: Pressable(
         onTap: busy ? null : onTap,
@@ -92,10 +92,10 @@ class CheckButton extends StatelessWidget {
                   height: size * 0.42,
                   child: AnimatedSwitcher(
                     duration: Motion.of(context, const Duration(milliseconds: 320)),
-                    switchInCurve: Motion.pop,
+                    switchInCurve: Motion.enter,
                     transitionBuilder: (c, a) => FadeTransition(
                       opacity: a,
-                      child: ScaleTransition(scale: Tween(begin: 0.6, end: 1.0).animate(a), child: c),
+                      child: ScaleTransition(scale: Tween(begin: 0.84, end: 1.0).animate(a), child: c),
                     ),
                     child: KeyedSubtree(key: ValueKey(glyph), child: Center(child: face)),
                   ),

@@ -138,7 +138,7 @@ class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin
   Widget build(BuildContext context) {
     final p = FajrPalette.of(context);
     final ring = widget.ring;
-    final slow = Motion.of(context, const Duration(milliseconds: 650));
+    final slow = Motion.of(context, const Duration(milliseconds: 350));
     final reduced = Motion.reduced(context);
     final dark = Theme.of(context).brightness == Brightness.dark;
     final dial = TweenAnimationBuilder<Color?>(
@@ -152,13 +152,13 @@ class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin
         builder: (context, ticks, child) => TweenAnimationBuilder<double>(
           // The ring folds into the star (and unfolds back) slowly enough to be seen.
           tween: Tween(end: ring == DialRing.spinning ? 1 : 0),
-          duration: Motion.of(context, const Duration(milliseconds: 750)),
+          duration: Motion.of(context, const Duration(milliseconds: 420)),
           builder: (context, spinning, child) => TweenAnimationBuilder<double>(
             // Draws itself in on first show, then follows the clock smoothly.
             tween: Tween(
                 begin: 0,
                 end: switch (ring) { DialRing.full => 1.0, DialRing.face => 1.0, _ => widget.value.clamp(0.0, 1.0) }),
-            duration: Motion.of(context, const Duration(milliseconds: 900)),
+            duration: Motion.of(context, const Duration(milliseconds: 520)),
             curve: Motion.move,
             builder: (context, value, child) => AnimatedBuilder(
               animation: _spin,
@@ -199,8 +199,8 @@ class _DawnDialState extends State<DawnDial> with SingleTickerProviderStateMixin
                 padding: EdgeInsets.all(DawnDial.strokeOf(widget.size) * 1.1),
                 child: ClipOval(
                   child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: ColoredBox(color: p.background.withValues(alpha: dark ? 0.5 : 0.62)),
+                    filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                    child: ColoredBox(color: p.background.withValues(alpha: dark ? 0.76 : 0.84)),
                   ),
                 ),
               ),

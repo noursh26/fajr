@@ -441,7 +441,8 @@ class MosqueMeshService {
           final normalized = uuid.toLowerCase();
           if (normalized.startsWith(MeshPackVault.beaconPrefix)) {
             if (relay != null) beacons[deviceId] = normalized;
-          } else if (normalized.startsWith('fa1a') && normalized != myUuid) {
+          } else if (normalized != myUuid &&
+              BleTokenService.matchesPeerHeader(normalized, mosqueId: mosqueId, userId: userId, slot: slot)) {
             discovered[normalized] = CapturedBleSighting(
               ephemeralUuid: normalized,
               rssi: rssi,

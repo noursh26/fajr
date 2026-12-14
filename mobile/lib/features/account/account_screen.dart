@@ -20,6 +20,7 @@ class AccountScreen extends StatefulWidget {
 
 class _AccountScreenState extends State<AccountScreen> {
   UserSession? _session;
+  bool _leaving = false;
   StoredPasskey? _passkey;
   bool _passkeyBusy = false;
 
@@ -62,11 +63,14 @@ class _AccountScreenState extends State<AccountScreen> {
 
   Future<void> _reEnrollFace() async {
     final services = context.services;
+    final owner = services.session.session;
+    if (owner == null) return;
     final capture = await services.scanFace(context, mode: FaceScanMode.enroll, title: 'تحديث بصمة الوجه');
     if (capture == null || !mounted) return;
     try {
       await services.backend.enrollFace(capture);
-      await services.checkin.saveOwnFace(capture);
+      if (owner.token != services.session.session?.token) return;
+      await services.checkin.saveOwnFace(capture, userId: owner.userId);
       if (mounted) showFajrToast(context, 'تم تحديث بصمة الوجه', icon: Icons.face_rounded);
     } on BackendException catch (e) {
       if (mounted) showFajrToast(context, e.message, error: true, icon: Icons.error_rounded);
@@ -98,15 +102,23 @@ class _AccountScreenState extends State<AccountScreen> {
   Future<void> _logout() async {
     final services = context.services;
     final ok = await _confirm('تسجيل الخروج؟', 'تبقى تسجيلاتك غير المتزامنة محفوظة على الهاتف.', 'تسجيل الخروج');
-    if (ok != true) return;
-    await services.backend.logout();
-    services.session.set(null);
+    if (ok != true || !mounted || _leaving) return;
+    setState(() => _leaving = true);
+    try {
+      await services.backend.logout();
+      services.session.set(null);
+    } catch (_) {
+      if (mounted) showFajrToast(context, 'تعذّر إنهاء الجلسة. أعد المحاولة.', error: true);
+    } finally {
+      if (mounted) setState(() => _leaving = false);
+    }
   }
 
   Future<void> _delete() async {
     final services = context.services;
     final ok = await _confirm('حذف الحساب نهائياً؟', 'تُحذف بياناتك وبصمة وجهك المشفّرة ونقاطك ولا يمكن التراجع.', 'حذف نهائي');
-    if (ok != true) return;
+    if (ok != true || !mounted || _leaving) return;
+    setState(() => _leaving = true);
     try {
       await services.backend.deleteAccount();
       await services.passkeys.vault.clear();
@@ -114,6 +126,8 @@ class _AccountScreenState extends State<AccountScreen> {
       services.session.set(null);
     } on BackendException catch (e) {
       if (mounted) showFajrToast(context, e.message, error: true, icon: Icons.error_rounded);
+    } finally {
+      if (mounted) setState(() => _leaving = false);
     }
   }
 
@@ -125,6 +139,7 @@ class _AccountScreenState extends State<AccountScreen> {
     if (live != null) _session = live;
     final s = live ?? _session;
     if (s == null) return const SizedBox.shrink();
+    if (_leaving) return const Center(child: CircularProgressIndicator.adaptive(semanticsLabel: 'إنهاء الجلسة'));
     return ListView(
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.fromLTRB(Gap.screen, MediaQuery.paddingOf(context).top + Gap.md, Gap.screen, 120),

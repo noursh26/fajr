@@ -28,6 +28,9 @@ abstract class FajrBackend {
   Future<void> deletePasskey(int id);
 
   // Points & progress
+  /// Snapshots are for display only. Never use them to approve a new attendance.
+  Future<PointsSummary?> cachedMyPoints();
+  Future<List<LeaderEntry>?> cachedLeaderboard(String scope);
   Future<PointsSummary> fetchMyPoints();
   Future<List<LeaderEntry>> fetchLeaderboard(String scope);
   Future<void> requestStreakFreeze(String reason);

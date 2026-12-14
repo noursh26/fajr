@@ -224,7 +224,7 @@ class _RegisterFlowState extends State<RegisterFlow> {
         guardianPhone: _isMinor ? _guardianPhone.text.trim() : null,
         guardianFace: _isMinor ? _guardianFace : null,
       ));
-      await services.checkin.saveOwnFace(_face!);
+      await services.checkin.saveOwnFace(_face!, userId: session.userId);
       HapticFeedback.heavyImpact();
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(PageRouteBuilder(
@@ -344,7 +344,10 @@ class _RegisterFlowState extends State<RegisterFlow> {
                   children: [
                     FajrBackButton(onPressed: _back),
                     const SizedBox(width: Gap.sm),
-                    Expanded(child: _ProgressBar(value: (_index + 1) / steps.length)),
+                    Expanded(child: Semantics(
+                      label: 'إنشاء حساب', value: 'الخطوة ${_index + 1} من ${steps.length}',
+                      child: _ProgressBar(value: (_index + 1) / steps.length),
+                    )),
                     const SizedBox(width: Gap.sm),
                     Text('${_index + 1}/${steps.length}', style: Theme.of(context).textTheme.labelMedium),
                   ],
@@ -352,7 +355,7 @@ class _RegisterFlowState extends State<RegisterFlow> {
               ),
               Expanded(
                 child: AnimatedSwitcher(
-                  duration: Motion.of(context, const Duration(milliseconds: 360)),
+                  duration: Motion.of(context, Motion.medium),
                   switchInCurve: Motion.enter,
                   switchOutCurve: Curves.easeIn,
                   transitionBuilder: (child, a) {
@@ -677,7 +680,7 @@ class _ProgressBar extends StatelessWidget {
         alignment: AlignmentDirectional.centerStart,
         child: TweenAnimationBuilder<double>(
           tween: Tween(end: value),
-          duration: Motion.of(context, const Duration(milliseconds: 420)),
+          duration: Motion.of(context, Motion.medium),
           curve: Motion.enter,
           builder: (_, v, __) => FractionallySizedBox(
             widthFactor: v.clamp(0.0, 1.0),

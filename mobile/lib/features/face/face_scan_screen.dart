@@ -137,7 +137,9 @@ class FaceScanView extends StatelessWidget {
     final step = challenge.currentStep;
     final issue = challenge.issue != FaceIssue.none;
     final ringColor = success ? p.success : (issue ? p.warning : p.accent);
-    final dial = math.min(MediaQuery.sizeOf(context).width - 24, 360.0);
+    final media = MediaQuery.of(context);
+    final available = media.size.height - media.padding.vertical;
+    final dial = math.min(media.size.width - 2 * Gap.screen, (available - 320.0).clamp(150.0, 360.0));
     // The camera sits just inside the ring, exactly as in the Today circle.
     final size = dial - 2 * DawnDial.insetOf(dial);
 
@@ -221,8 +223,8 @@ class FaceScanView extends StatelessWidget {
                 ),
                 const SizedBox(height: Gap.xl),
                 SizedBox(
-                  height: 64,
-                  child: SwapTransition(
+                  height: media.textScaler.scale(68).clamp(68.0, 96.0),
+                  child: Semantics(liveRegion: true, child: SwapTransition(
                     child: Text(
                       instruction,
                       key: ValueKey(instruction),
@@ -234,7 +236,7 @@ class FaceScanView extends StatelessWidget {
                         height: 1.4,
                       ),
                     ),
-                  ),
+                  )),
                 ),
                 const SizedBox(height: Gap.xs),
                 if (!success && !timeout && fatal == null)

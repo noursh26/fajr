@@ -91,6 +91,14 @@ class OfflineOutboxService {
   StreamSubscription<List<ConnectivityResult>>? _connSub;
   void Function(OutboxSyncReport report)? _onSyncedReport;
   bool _isSyncing = false;
+  bool _rerun = false;
+  int? _owner;
+  int _revision = 0;
+
+  // v1 and v2 keys start with the recorder id, not the assisted student.
+  static const _owned = '(idempotency_key GLOB ? OR idempotency_key GLOB ?)';
+  List<String> _prefixes(int owner) => ['self_${owner}_*', 'assist_${owner}_*'];
+
 
   OfflineOutboxService({
     required String apiBaseUrl,
@@ -115,11 +123,15 @@ class OfflineOutboxService {
     return auth is String && auth.trim().isNotEmpty;
   }
 
-  void setAuthToken(String token) {
+  void setAuthToken(String token, {required int userId}) {
+    if (_owner != userId || _dio.options.headers['Authorization'] != 'Bearer $token') _revision++;
+    _owner = userId;
     _dio.options.headers['Authorization'] = 'Bearer $token';
   }
 
   void clearAuthToken() {
+    _owner = null;
+    _revision++;
     _dio.options.headers.remove('Authorization');
     _connSub?.cancel();
     _connSub = null;
@@ -254,12 +266,21 @@ class OfflineOutboxService {
         onSynced(report.syncedRecords);
       }
     };
-    _connSub?.cancel();
+    if (_connSub != null) return;
     _connSub = Connectivity().onConnectivityChanged.listen((results) async {
       if (isOnline(results)) {
         await flushOutboxDetailed();
       }
-    });
+    }, onError: (_) {});
+    unawaited(_flushIfOnline());
+  }
+
+  Future<void> _flushIfOnline() async {
+    try {
+      if (isOnline(await Connectivity().checkConnectivity())) await flushOutboxDetailed();
+    } catch (_) {
+      // The persisted record is retried by the next connectivity event or background task.
+    }
   }
 
   Future<void> cacheMosqueRoster(List<OfflineRosterStudent> students) async {
@@ -321,38 +342,73 @@ class OfflineOutboxService {
     required String idempotencyKey,
     required Map<String, dynamic> payload,
   }) async {
-    final db = await _getDb();
-    await db.insert(
-      'outbox',
-      {
-        'idempotency_key': idempotencyKey,
-        'payload_json': jsonEncode(payload),
-        'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-
-    // Attempt immediate flush if internet happens to be available right now!
-    try {
-      final conn = await Connectivity().checkConnectivity();
-      if (isOnline(conn)) {
-        unawaited(flushOutboxDetailed());
-      }
-    } catch (_) {
-      // Connectivity check failed — record remains safely queued in SQLite outbox.
+    final owner = _owner;
+    final revision = _revision;
+    if (owner == null || !['self_${owner}_', 'assist_${owner}_'].any(idempotencyKey.startsWith)) {
+      throw StateError('The offline record does not belong to this session');
     }
+    final db = await _getDb();
+    final sealed = await _crypto.sealRecord(idempotencyKey, jsonEncode(payload));
+    if (revision != _revision) throw StateError('Session changed');
+    await db.insert('outbox', {
+      'idempotency_key': idempotencyKey,
+      'payload_json': sealed,
+      'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    // No connectivity check or server round trip on the saving path.
+    unawaited(_flushIfOnline());
+  }
+
+  Future<bool> hasPendingSelf(int userId, String day) async {
+    final db = await _getDb();
+    return (await db.query('outbox', columns: ['id'], where: 'idempotency_key = ?',
+        whereArgs: ['self_${userId}_$day'], limit: 1)).isNotEmpty;
   }
 
   Future<int> pendingOutboxCount() async {
+    final owner = _owner;
+    if (owner == null) return 0;
     final db = await _getDb();
-    final res = await db.rawQuery('SELECT COUNT(*) as cnt FROM outbox');
+    final res = await db.rawQuery('SELECT COUNT(*) FROM outbox WHERE $_owned', _prefixes(owner));
     return Sqflite.firstIntValue(res) ?? 0;
+  }
+
+  Future<void> clearLocalData({int? deletedOwner}) async {
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      await txn.delete('mosque_roster');
+      if (deletedOwner != null) await txn.delete('outbox', where: _owned, whereArgs: _prefixes(deletedOwner));
+    });
+  }
+
+  static bool acknowledges(Map<String, dynamic> payload, dynamic body) {
+    const decisions = {'approved', 'provisional_approved', 'pending_review', 'awaiting_quorum', 'disputed', 'rejected'};
+    if (body is! Map) return false;
+    if (payload['self_checkin'] != null) {
+      final result = body['self_checkin'];
+      final key = payload['self_checkin']['idempotency_key'];
+      if (result is! Map || !decisions.contains(result['status']) ||
+          key is! String || result['fajr_date'] != key.split('_').last) return false;
+    }
+    final assisted = payload['assisted_checkins'];
+    if (assisted is List) {
+      final results = body['assisted_checkins'];
+      if (results is! List || !assisted.every((student) => results.any((r) =>
+          r is Map && r['student_id'] == student['student_id'] && decisions.contains(r['status'])))) return false;
+    }
+    return true;
   }
 
   /// Flushes every queued offline record and returns the parsed server decisions
   /// (approved / pending quorum / rejected + reason) for each check-in.
   Future<OutboxSyncReport> flushOutboxDetailed() async {
-    if (_isSyncing || !hasAuthToken) return const OutboxSyncReport();
+    final owner = _owner;
+    final revision = _revision;
+    if (!hasAuthToken || owner == null) return const OutboxSyncReport();
+    if (_isSyncing) {
+      _rerun = true;
+      return const OutboxSyncReport();
+    }
     _isSyncing = true;
     int synced = 0;
     SyncedSelfCheckinOutcome? latestSelf;
@@ -360,51 +416,57 @@ class OfflineOutboxService {
 
     try {
       final db = await _getDb();
-      final rows = await db.query('outbox', orderBy: 'id ASC');
+      final rows = await db.query('outbox', where: _owned, whereArgs: _prefixes(owner), orderBy: 'id ASC');
 
       for (final row in rows) {
-        final rawPayload = row['payload_json'] as String;
+        if (revision != _revision) break;
+        final key = row['idempotency_key'] as String;
         Map<String, dynamic> map;
         try {
-          map = (jsonDecode(rawPayload) as Map).cast<String, dynamic>();
+          final (payload, signature) = await _crypto.openRecord(key, row['payload_json'] as String);
+          map = (jsonDecode(payload) as Map).cast<String, dynamic>();
+          map['sig_alg'] = 'ed25519';
+          map['payload_signature_ed25519'] = signature;
+          map['signed_payload'] = payload;
         } catch (_) {
-          // Corrupted local row: drop it so it never wedges the queue.
-          await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+          // A temporarily unavailable keystore must not destroy queued check-ins.
           continue;
         }
-
-        final sigB64 = await _crypto.signPayloadBase64(rawPayload);
-        map['sig_alg'] = 'ed25519';
-        map['payload_signature_ed25519'] = sigB64;
-
+        if (revision != _revision) break;
         try {
           final response = await _dio.post(
             '/sync/outbox',
             data: map,
-            options: Options(headers: {'X-Signed-Payload': rawPayload}),
+            options: Options(followRedirects: false),
           );
 
           if (response.statusCode != null &&
               response.statusCode! >= 200 &&
               response.statusCode! < 300) {
+            if (!acknowledges(map, response.data)) break;
+            final parsed = parseSyncResponse(response.data);
             await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
             synced++;
-            final parsed = parseSyncResponse(response.data, syncedRecords: 1);
+
             if (parsed.selfOutcome != null) latestSelf = parsed.selfOutcome;
             allAssisted.addAll(parsed.assistedOutcomes);
           }
         } on DioException catch (e) {
           final code = e.response?.statusCode;
-          if (isPermanentSyncRejection(code)) {
+          if (isPermanentSyncRejection(code) && e.response?.data is Map) {
             await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
             if (map['self_checkin'] is Map) {
               final body = e.response?.data;
               final msg = body is Map ? body['message'] as String? : null;
               latestSelf = SyncedSelfCheckinOutcome(
-                fajrDate: DateTime.now().toUtc().toIso8601String().substring(0, 10),
+                fajrDate: key.split('_').last,
                 status: 'rejected',
                 rejectionReason: msg,
               );
+            } else if (map['assisted_checkins'] is List) {
+              for (final a in map['assisted_checkins']) {
+                allAssisted.add(SyncedAssistedOutcome(studentId: a['student_id'], status: 'rejected'));
+              }
             }
             continue;
           }
@@ -416,14 +478,19 @@ class OfflineOutboxService {
       // Offline or SQLite error — records remain safely queued.
     } finally {
       _isSyncing = false;
+      if (_rerun) {
+        _rerun = false;
+        unawaited(flushOutboxDetailed());
+      }
     }
 
+    if (revision != _revision) return const OutboxSyncReport();
     final report = OutboxSyncReport(
       syncedRecords: synced,
       selfOutcome: latestSelf,
       assistedOutcomes: allAssisted,
     );
-    if ((report.syncedRecords > 0 || report.selfOutcome != null) && _onSyncedReport != null) {
+    if ((report.syncedRecords > 0 || report.selfOutcome != null || allAssisted.isNotEmpty) && _onSyncedReport != null) {
       _onSyncedReport!(report);
     }
     return report;

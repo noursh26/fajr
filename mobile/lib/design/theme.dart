@@ -15,11 +15,12 @@ class FajrType {
 
   static TextTheme textTheme(FajrPalette p) => TextTheme(
         // Large title
-        displaySmall: TextStyle(fontFamily: display, fontFamilyFallback: fallback, fontSize: 32, fontWeight: FontWeight.w700, height: 1.25, color: p.label),
+        displaySmall: TextStyle(fontFamily: display, fontFamilyFallback: fallback, fontSize: 29, fontWeight: FontWeight.w700, height: 1.45, color: p.label),
         // Title 1 / 2
         headlineMedium: TextStyle(fontFamily: display, fontFamilyFallback: fallback, fontSize: 26, fontWeight: FontWeight.w700, height: 1.3, color: p.label),
-        headlineSmall: TextStyle(fontFamily: display, fontFamilyFallback: fallback, fontSize: 21, fontWeight: FontWeight.w700, height: 1.35, color: p.label),
+        headlineSmall: TextStyle(fontFamily: display, fontFamilyFallback: fallback, fontSize: 20, fontWeight: FontWeight.w700, height: 1.45, color: p.label),
         // Headline
+        titleLarge: TextStyle(fontFamily: body, fontFamilyFallback: fallback, fontSize: 22, fontWeight: FontWeight.w700, height: 1.35, color: p.label),
         titleMedium: TextStyle(fontFamily: body, fontFamilyFallback: fallback, fontSize: 17, fontWeight: FontWeight.w700, height: 1.4, color: p.label),
         titleSmall: TextStyle(fontFamily: body, fontFamilyFallback: fallback, fontSize: 15, fontWeight: FontWeight.w700, height: 1.4, color: p.label),
         // Body / callout
@@ -48,7 +49,7 @@ class FajrTheme {
       primary: p.accent,
       onPrimary: p.onAccent,
       secondary: p.success,
-      onSecondary: p.onAccent,
+      onSecondary: brightness == Brightness.dark ? p.onAccent : Colors.white,
       surface: p.surface,
       onSurface: p.label,
       error: p.danger,
@@ -61,6 +62,9 @@ class FajrTheme {
       canvasColor: p.background,
       extensions: [p],
       textTheme: FajrType.textTheme(p),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(foregroundColor: p.accentText, minimumSize: const Size(48, 48)),
+      ),
       iconTheme: IconThemeData(color: p.label, size: 24),
       dividerTheme: DividerThemeData(color: p.separator, thickness: 0.6, space: 0.6),
       pageTransitionsTheme: const PageTransitionsTheme(

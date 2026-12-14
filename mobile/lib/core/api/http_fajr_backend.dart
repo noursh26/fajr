@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -9,6 +10,7 @@ import '../ai/face_guard.dart';
 import '../ai/face_guard_store.dart';
 import '../../app/checkin_engine.dart';
 import '../crypto/ble_token_service.dart';
+import '../location/mosque_fence.dart';
 import '../mesh/mesh_pack_vault.dart';
 import '../sync/offline_outbox_service.dart';
 import '../time/offline_clock_service.dart';
@@ -54,9 +56,9 @@ class HttpFajrBackend implements FajrBackend {
     return Platform.isIOS ? 'ios' : 'android';
   }
 
-  void _setToken(String token) {
+  void _setToken(String token, int userId) {
     _dio.options.headers['Authorization'] = 'Bearer $token';
-    _outbox.setAuthToken(token);
+    _outbox.setAuthToken(token, userId: userId);
   }
 
   Future<String> _deviceUid() async {
@@ -100,14 +102,16 @@ class HttpFajrBackend implements FajrBackend {
   }
 
   /// Common post-auth handling: store token, BLE seed, clock anchor, offline pack → session.
-  Future<UserSession> _completeAuth(Map<String, dynamic> data, {List<double>? ownFace}) async {
+  Future<UserSession> _completeAuth(Map<String, dynamic> data, {FaceCapture? ownFace}) async {
     final token = data['token'] as String;
     final user = (data['user'] as Map).cast<String, dynamic>();
-    _setToken(token);
+    _setToken(token, (user['id'] as num).toInt());
 
     if (data['ble_ephemeral_seed'] is String) await _crypto.saveBleSeed(data['ble_ephemeral_seed'] as String);
     if (data['server_utc_ms'] is num) await _clock.anchorToServerUtc((data['server_utc_ms'] as num).toInt());
-    if (ownFace != null) await _crypto.saveSelfFaceCentroid(ownFace);
+    if (ownFace != null) {
+      await _crypto.saveSelfFaceCentroid((user['id'] as num).toInt(), ownFace.embedding, ownFace.modelVersion);
+    }
 
     var session = UserSession(
       token: token,
@@ -122,6 +126,7 @@ class HttpFajrBackend implements FajrBackend {
       currentStreak: 0,
       totalPoints: 0,
     );
+    _session = session;
     try {
       session = await refreshSession(session);
     } catch (_) {
@@ -167,7 +172,7 @@ class HttpFajrBackend implements FajrBackend {
           'biometric_consent': true,
           'model_version': r.face.modelVersion,
         });
-        return _completeAuth((res.data as Map).cast<String, dynamic>(), ownFace: r.face.embedding);
+        return _completeAuth((res.data as Map).cast<String, dynamic>(), ownFace: r.face);
       }, fallback: 'تعذّر إنشاء الحساب حالياً — تحقق من اتصالك وحاول مرة أخرى.');
 
   @override
@@ -189,7 +194,7 @@ class HttpFajrBackend implements FajrBackend {
           'pin': pin,
           ...await _deviceBinding(),
         });
-        return _completeAuth((res.data as Map).cast<String, dynamic>(), ownFace: face.embedding);
+        return _completeAuth((res.data as Map).cast<String, dynamic>(), ownFace: face);
       });
 
   @override
@@ -199,7 +204,7 @@ class HttpFajrBackend implements FajrBackend {
       if (raw == null) return null;
       final s = UserSession.fromJson((jsonDecode(raw) as Map).cast<String, dynamic>());
       _session = s;
-      _setToken(s.token);
+      _setToken(s.token, s.userId);
       return s;
     } catch (_) {
       return null;
@@ -208,17 +213,31 @@ class HttpFajrBackend implements FajrBackend {
 
   @override
   Future<UserSession> refreshSession(UserSession session) => _guard(() async {
-        _setToken(session.token);
+        void ensureCurrent() {
+          if (_session?.token != session.token) throw const BackendException('انتهت الجلسة.');
+        }
+        ensureCurrent();
         final res = await _dio.get('/bootstrap/offline-pack');
         final data = (res.data as Map).cast<String, dynamic>();
 
+        ensureCurrent();
+        final mosque = data['mosque'];
+        if (mosque is! Map || mosque['id'] != session.mosqueId) {
+          throw const BackendException('تغيّر المسجد. سجّل الدخول مجددًا لتحديث بياناتك.');
+        }
+        await MosqueFence.cache(mosque, session.mosqueId);
+        if (mosque['utc_offset_minutes'] is int) {
+          await _storage.write(key: 'fajr_mosque_offset_minutes', value: '${mosque['utc_offset_minutes']}');
+        }
         if (data['server_utc_ms'] is num) await _clock.anchorToServerUtc((data['server_utc_ms'] as num).toInt());
         if (data['ble_ephemeral_seed'] is String) await _crypto.saveBleSeed(data['ble_ephemeral_seed'] as String);
 
         final roster = (data['mosque_roster'] as List? ?? const [])
             .map((e) => OfflineRosterStudent.fromJson((e as Map).cast<String, dynamic>()))
             .toList();
+        ensureCurrent();
         await _outbox.cacheMosqueRoster(roster);
+        ensureCurrent();
         if (data['face_guard'] is Map) {
           try {
             await FaceGuardStore.save(FaceGuardPack.fromJson((data['face_guard'] as Map).cast<String, dynamic>()));
@@ -226,6 +245,7 @@ class HttpFajrBackend implements FajrBackend {
             // Without a fresh pack the phone refuses friend check-ins it cannot verify.
           }
         }
+        ensureCurrent();
         if (data['fajr_schedule_30d'] is List) {
           await _storage.write(key: _scheduleKey, value: jsonEncode(data['fajr_schedule_30d']));
         }
@@ -255,6 +275,7 @@ class HttpFajrBackend implements FajrBackend {
           currentStreak: (streak['current_streak'] as num?)?.toInt() ?? session.currentStreak,
           totalPoints: (streak['total_points'] as num?)?.toInt() ?? session.totalPoints,
         );
+        ensureCurrent();
         await _persist(updated);
         return updated;
       });
@@ -263,6 +284,14 @@ class HttpFajrBackend implements FajrBackend {
   /// verified the server's signature and decrypted it: the schedule (a test window, a
   /// changed iqamah) and the roster. The clock is never taken from a relayed pack.
   Future<void> applyRelayedPack(Map<String, dynamic> content) async {
+    final session = _session;
+    final mosque = content['mosque'];
+    if (session == null || mosque is! Map || mosque['id'] != session.mosqueId) return;
+    if (mosque.containsKey('latitude')) await MosqueFence.cache(mosque, session.mosqueId);
+    if (mosque['utc_offset_minutes'] is int) {
+      await _storage.write(key: 'fajr_mosque_offset_minutes', value: '${mosque['utc_offset_minutes']}');
+    }
+    if (_session?.token != session.token) return;
     if (content['fajr_schedule_30d'] is List) {
       await _storage.write(key: _scheduleKey, value: jsonEncode(content['fajr_schedule_30d']));
     }
@@ -286,27 +315,43 @@ class HttpFajrBackend implements FajrBackend {
     }
   }
 
+  Future<void> _revoke(String token) async {
+    try {
+      await _dio.post('/auth/logout', options: Options(headers: {'Authorization': 'Bearer $token'}));
+    } catch (_) {
+      // Offline logout must still remove access on this phone.
+    }
+  }
+
   @override
   Future<void> logout() async {
-    try {
-      await _storage.delete(key: _sessionKey);
-    } catch (_) {}
+    final token = _session?.token;
+    if (token != null) unawaited(_revoke(token));
+    await _clearSession();
+  }
+
+  Future<void> _clearSession({int? deletedOwner}) async {
     _session = null;
     _dio.options.headers.remove('Authorization');
     _outbox.clearAuthToken();
-    await FaceGuardStore.clear();
-    await _meshVault?.clear();
+    await Future.wait([
+      for (final key in [_sessionKey, _scheduleKey, 'fajr_mosque_offset_minutes',
+        'fajr_today_checkin_state', 'fajr_last_self_checkin_day',
+        for (final section in _sections) 'fajr_last_$section']) _storage.delete(key: key),
+      MosqueFence.clear(),
+      _crypto.clearAccountData(),
+      _outbox.clearLocalData(deletedOwner: deletedOwner),
+      FaceGuardStore.clear(),
+      if (_meshVault != null) _meshVault.clear(),
+    ]);
   }
 
   @override
   Future<void> deleteAccount() => _guard(() async {
+        final owner = _session?.userId;
         await _dio.delete('/account');
-        await _storage.deleteAll();
-        await FaceGuardStore.clear();
-        await _meshVault?.clear();
-        _session = null;
-        _dio.options.headers.remove('Authorization');
-        _outbox.clearAuthToken();
+        // Keep the device key needed to recover other accounts' pending uploads.
+        await _clearSession(deletedOwner: owner);
       });
 
   // ------------------------------------------------------------------ passkeys
@@ -364,17 +409,69 @@ class HttpFajrBackend implements FajrBackend {
 
   // ------------------------------------------------------------------ points
 
+  static const _sections = {'points', 'mosque', 'global', 'mosques'};
+
+  Future<void> _remember(String section, UserSession? owner, Object data) async {
+    if (owner == null || _session?.token != owner.token || !_sections.contains(section)) return;
+    try {
+      await _storage.write(key: 'fajr_last_$section', value: jsonEncode({
+        'user': owner.userId,
+        'mosque': owner.mosqueId,
+        'data': data,
+      }));
+    } catch (_) {
+      // A full cache must not turn a successful request into a network failure.
+    }
+  }
+
+  Future<T?> _snapshot<T>(String section, T Function(dynamic, int userId) parse) async {
+    final owner = _session;
+    if (owner == null || !_sections.contains(section)) return null;
+    try {
+      final raw = await _storage.read(key: 'fajr_last_$section');
+      if (raw == null || _session?.token != owner.token) return null;
+      final json = jsonDecode(raw) as Map;
+      if (json['user'] != owner.userId || json['mosque'] != owner.mosqueId) return null;
+      return parse(json['data'], owner.userId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<PointsSummary?> cachedMyPoints() => _snapshot('points', (data, _) =>
+      PointsSummary.fromJson({...Map<String, dynamic>.from(data), 'attended_today': false}));
+
   @override
   Future<PointsSummary> fetchMyPoints() => _guard(() async {
+        final owner = _session;
         final res = await _dio.get('/points/me');
-        return PointsSummary.fromJson((res.data as Map).cast<String, dynamic>());
+        final data = (res.data as Map).cast<String, dynamic>();
+        final points = PointsSummary.fromJson(data);
+        if (data.containsKey('total_points')) await _remember('points', owner, data);
+        return points;
       });
+
+  static List<LeaderEntry> _leaders(dynamic entries, int? myId) => (entries as List)
+      .map((e) => LeaderEntry.fromJson((e as Map).cast<String, dynamic>(), myId: myId)).toList();
+
+  @override
+  Future<List<LeaderEntry>?> cachedLeaderboard(String scope) => _snapshot(scope, _leaders);
 
   @override
   Future<List<LeaderEntry>> fetchLeaderboard(String scope) => _guard(() async {
+        final owner = _session;
         final res = await _dio.get('/leaderboards/$scope');
-        final entries = (res.data as Map)['entries'] as List? ?? const [];
-        return entries.map((e) => LeaderEntry.fromJson((e as Map).cast<String, dynamic>(), myId: _session?.userId)).toList();
+        final entries = (res.data as Map)['entries'] as List;
+        final list = _leaders(entries, owner?.userId);
+        // Keep only the information shown on the leaderboard.
+        await _remember(scope, owner, [
+          for (final e in list) {
+            'rank': e.rank, 'name': e.name, 'city': e.subtitle, 'points': e.points,
+            'current_streak': e.streak, if (e.isMe) 'student_id': owner?.userId,
+          }
+        ]);
+        return list;
       });
 
   @override
@@ -385,7 +482,6 @@ class HttpFajrBackend implements FajrBackend {
 
   @override
   Future<void> enrollFace(FaceCapture face) => _guard(() async {
-        await _crypto.saveSelfFaceCentroid(face.embedding);
         await _dio.post('/auth/biometric/enroll', data: {
           'centroid_vector': face.embedding,
           'enrolled_samples': 3,

@@ -83,7 +83,7 @@ void main() {
       final skipped = await outbox.flushOutboxDetailed();
       expect(skipped.syncedRecords, 0);
 
-      outbox.setAuthToken('secret-token');
+      outbox.setAuthToken('secret-token', userId: 7);
       expect(outbox.hasAuthToken, isTrue);
       outbox.clearAuthToken();
       expect(outbox.hasAuthToken, isFalse);
