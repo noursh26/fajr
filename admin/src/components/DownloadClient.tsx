@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -20,7 +20,7 @@ import {
   UserCheck,
   WifiOff,
 } from "lucide-react";
-import { DawnProgressRing, FAJR_TIERS } from "./ui/FajrMotivationWidgets";
+import { FAJR_TIERS } from "./ui/FajrMotivationWidgets";
 
 interface ReleaseManifest {
   app_name: string;
@@ -39,6 +39,21 @@ interface ReleaseManifest {
   built_at_utc: string;
 }
 
+// Only offer files produced by the same-origin Android release job.
+function isRelease(input: unknown): input is ReleaseManifest {
+  if (!input || typeof input !== "object") return false;
+  const data = input as Record<string, unknown>;
+  const apk = /^fajr-[a-zA-Z0-9._+-]+\.apk$/;
+  return ["file_name", "latest_file_name", "version_name", "size_mb", "min_android", "commit_short",
+    "built_at_utc", "sha256"].every((key) => typeof data[key] === "string")
+    && typeof data.build_number === "number"
+    && apk.test(String(data.file_name)) && apk.test(String(data.latest_file_name))
+    && data.versioned_url === `/downloads/${data.file_name}`
+    && data.download_url === `/downloads/${data.latest_file_name}`
+    && /^[a-f0-9]{64}$/i.test(String(data.sha256))
+    && Number.isFinite(Date.parse(String(data.built_at_utc)));
+}
+
 export default function DownloadClient() {
   const [release, setRelease] = useState<ReleaseManifest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,6 +62,15 @@ export default function DownloadClient() {
   const [origin, setOrigin] = useState("https://fajr.nourxtech.com");
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [downloadTapped, setDownloadTapped] = useState(false);
+
+  const [copyError, setCopyError] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+  const tapTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => {
+    window.clearTimeout(copyTimer.current);
+    window.clearTimeout(tapTimer.current);
+  }, []);
 
   const retryManifest = useCallback(() => {
     setLoading(true);
@@ -58,14 +82,16 @@ export default function DownloadClient() {
     const currentOrigin =
       typeof window !== "undefined" ? window.location.origin : "https://fajr.nourxtech.com";
 
-    fetch("/downloads/release.json", { cache: "no-store" })
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    fetch("/downloads/release.json", { cache: "no-store", signal: controller.signal, redirect: "error" })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as Partial<ReleaseManifest>;
-        if (!data || (!data.versioned_url && !data.download_url)) {
+        const data: unknown = await res.json();
+        if (!isRelease(data)) {
           throw new Error("Invalid release manifest");
         }
-        return data as ReleaseManifest;
+        return data;
       })
       .then((data) => {
         if (!active) return;
@@ -80,11 +106,14 @@ export default function DownloadClient() {
         setManifestMissing(true);
       })
       .finally(() => {
+        window.clearTimeout(timeout);
         if (active) setLoading(false);
       });
 
     return () => {
       active = false;
+      controller.abort();
+      window.clearTimeout(timeout);
     };
   }, [manifestTick]);
 
@@ -93,15 +122,19 @@ export default function DownloadClient() {
   const primaryFileName = release?.file_name || release?.latest_file_name || "fajr-latest.apk";
   const directApkPath = release?.download_url || "/downloads/fajr-latest.apk";
   const directApkFullUrl = `${origin}${directApkPath}`;
-  const downloadPageUrl = `${origin}/`;
+  const downloadPageUrl = () => `${window.location.origin}/`;
 
   async function copyText(key: string, value: string) {
+    window.clearTimeout(copyTimer.current);
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(value);
       setCopiedField(key);
-      setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 2200);
+      copyTimer.current = window.setTimeout(() => setCopiedField(null), 2200);
     } catch {
-      // Clipboard blocked on restricted context
+      setCopiedField(null);
+      setCopyError(true);
+      copyTimer.current = window.setTimeout(() => setCopyError(false), 4500);
     }
   }
 
@@ -110,15 +143,15 @@ export default function DownloadClient() {
       try {
         await navigator.share({
           title: "تطبيق رجال الفجر — على الفجر منلتقي",
-          text: `حمّل أحدث نسخة Release من تطبيق رجال الفجر (${release ? `v${release.version_name}` : "APK"}):`,
-          url: downloadPageUrl,
+          text: `حمّل أحدث إصدار من تطبيق رجال الفجر (${release ? `v${release.version_name}` : "APK"}):`,
+          url: downloadPageUrl(),
         });
         return;
-      } catch {
-        // Fall through to copy
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") return;
       }
     }
-    await copyText("page", downloadPageUrl);
+    await copyText("page", downloadPageUrl());
   }
 
   const formattedDate = release?.built_at_utc
@@ -145,24 +178,23 @@ export default function DownloadClient() {
                 />
                 {release && (
                   <span className="fajr-pill fajr-pill-present tabular-nums !px-3 !py-1 !text-[11px]">
-                    v{release.version_name} · Build #{release.build_number}
+                    v{release.version_name} · #{release.build_number}
                   </span>
                 )}
               </div>
 
               <div className="inline-flex items-center gap-2 text-xs font-bold leading-5 text-[var(--amber)]">
                 <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>التجربة الكاملة عبر تطبيق الهاتف حصراً · أندرويد وهواوي · 100% أوفلاين</span>
+                <span>تطبيق رجال الفجر لأجهزة أندرويد وهواوي</span>
               </div>
 
               <h1 className="font-display text-3xl leading-[1.35] text-[var(--ivory)] sm:text-5xl">
                 على الفجر <span className="text-[var(--amber)]">منلتقي.</span>
               </h1>
               <p className="max-w-lg text-sm leading-7 text-[var(--ivory)]/88 sm:text-base">
-                تطبيق حضور الفجر اللامركزي للمساجد والطلاب — إنشاء الحساب والتسجيل
-                والمتابعة تتم بالكامل من داخل التطبيق، ويعمل داخل المسجد{" "}
-                <strong className="text-[var(--amber)]">بدون إنترنت نهائياً</strong>{" "}
-                مع بصمة وجه رياضية مشفّرة فريدة وتوثيق ولي الأمر للقُصَّر.
+                جهّز حسابك وحمّل مواقيت مسجدك مرة واحدة وأنت متصل. عند الفجر، تحقّق من حضورك{" "}
+                <strong className="text-[var(--amber)]">دون إنترنت</strong>{" "}
+                واحفظه على هاتفك. تُحدَّث نقاطك بعد المزامنة واعتماد الحضور.
               </p>
 
               {/* Primary Amber CTA + Share */}
@@ -183,14 +215,15 @@ export default function DownloadClient() {
                     download={primaryFileName}
                     onClick={() => {
                       setDownloadTapped(true);
-                      setTimeout(() => setDownloadTapped(false), 3500);
+                      window.clearTimeout(tapTimer.current);
+                      tapTimer.current = window.setTimeout(() => setDownloadTapped(false), 2400);
                     }}
                     className="fajr-press inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)] px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] shadow-lg hover:brightness-105 sm:px-6 sm:py-4 sm:text-base"
                   >
                     {downloadTapped ? (
                       <>
                         <Check className="h-5 w-5 shrink-0" />
-                        <span>بدأ التحميل الآن...</span>
+                        <span>تم طلب التحميل</span>
                       </>
                     ) : (
                       <>
@@ -237,10 +270,19 @@ export default function DownloadClient() {
                   ) : (
                     <>
                       <Share2 className="h-4 w-4 shrink-0 text-[var(--amber)]" />
-                      <span>مشاركة لمجموعة المسجد</span>
+                      <span>مشاركة رابط التطبيق</span>
                     </>
                   )}
                 </button>
+              </div>
+
+              <div role="status" aria-live="polite">
+                {copyError && (
+                  <span className="fixed inset-x-4 bottom-5 z-50 mx-auto block max-w-sm rounded-2xl bg-[var(--night)] p-4 text-center text-sm text-[var(--ivory)] shadow-xl">
+                    تعذّر النسخ التلقائي. يمكنك تحديد النص ونسخه يدويًا.
+                  </span>
+                )}
+                {copiedField && <span className="sr-only">تم النسخ</span>}
               </div>
 
               {/* Release Metrics Strip */}
@@ -259,7 +301,7 @@ export default function DownloadClient() {
                 </div>
                 <div className="min-w-0 rounded-[16px] border border-[var(--ivory)]/12 bg-[var(--night)]/82 p-3">
                   <div className="text-[11px] text-[var(--muted-dark)]">التوافق</div>
-                  <div className="mt-0.5 truncate text-xs font-bold text-[var(--ivory)]">
+                  <div className="mt-0.5 text-xs font-bold text-[var(--ivory)]" dir="ltr">
                     {release?.min_android || "Android 7.0+"}
                   </div>
                 </div>
@@ -272,74 +314,26 @@ export default function DownloadClient() {
               </div>
             </div>
 
-            {/* Live Branded Phone Preview Showcase (Left Column in RTL) */}
-            <div className="flex justify-center lg:col-span-5">
-              <div className="relative w-full max-w-[276px] overflow-hidden rounded-[34px] border-[5px] border-[var(--slate)] bg-[var(--night)] shadow-2xl">
-                <div
-                  className="relative p-5 text-[var(--ivory)]"
-                  style={{
-                    backgroundImage:
-                      "linear-gradient(to bottom, rgba(21,36,47,0.92) 0%, rgba(21,36,47,0.78) 55%, rgba(21,36,47,0.95) 100%), url('/brand/mobile-fajr-sanctuary.jpg')",
-                    backgroundSize: "cover",
-                    backgroundPosition: "center",
-                  }}
-                >
-                  <div className="mb-4 flex items-center justify-between gap-2">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src="/brand/lockup-light.png"
-                      alt="رجال الفجر"
-                      className="h-6 w-auto object-contain"
-                    />
-                    <span className="fajr-pill fajr-pill-present !px-2.5 !py-0.5 !text-[10px]">
-                      تم التسجيل
-                    </span>
-                  </div>
-
-                  <div className="font-display text-xl text-[var(--ivory)]">
-                    صباح الخير
-                  </div>
-                  <p className="mt-0.5 text-[11px] leading-5 text-[var(--muted-dark)]">
-                    أكمل حلقة الفجر اليوم وارتقِ لمرتبة نجم الفجر
-                  </p>
-
-                  {/* Dawn Commitment Ring Preview */}
-                  <div className="my-4 flex items-center justify-between gap-2 rounded-[20px] bg-[var(--slate)]/92 p-3.5">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-bold text-[var(--amber)]">
-                        مرتبة رفيق الفجر
-                      </div>
-                      <div className="font-display mt-0.5 text-sm text-[var(--ivory)]">
-                        11 يوماً متواصلاً
-                      </div>
-                      <div className="mt-1.5 flex gap-1">
-                        {[true, true, true, true, true, false, false].map((done, idx) => (
-                          <span
-                            key={idx}
-                            className={`h-2 w-3.5 rounded-full ${
-                              done ? "bg-[var(--present)]" : "bg-[var(--ivory)]/20"
-                            }`}
-                          />
-                        ))}
-                      </div>
+            <div className="flex justify-center lg:col-span-5" aria-hidden="true">
+              <div className="fajr-phone-preview flex w-full max-w-[266px] flex-col items-center rounded-[34px] border-[5px] border-[var(--slate)] px-4 py-5 text-[var(--ivory)] shadow-2xl">
+                <div className="flex w-full items-center justify-between text-[11px] font-bold">
+                  <span className="rounded-full bg-[var(--night)]/90 px-3 py-1.5 text-[var(--amber)]">٩ أيام</span>
+                  <span className="rounded-full bg-[var(--night)]/90 px-3 py-1.5">مسجد النور</span>
+                </div>
+                <div className="fajr-preview-dial my-9 aspect-square w-full rounded-full p-1.5">
+                  <div className="flex h-full flex-col items-center justify-center rounded-full bg-[var(--night)]/95 text-[var(--amber)]">
+                    <div className="text-2xl font-bold tabular-nums" dir="ltr">24:59</div>
+                    <div className="text-[10px]">الوقت المتبقي للتسجيل</div>
+                    <div className="my-2 flex size-[78px] flex-col items-center justify-center gap-1 rounded-full bg-[var(--amber)] text-[11px] font-bold text-[var(--night)]">
+                      <UserCheck size={24} /> تحقّق الآن
                     </div>
-                    <DawnProgressRing
-                      progress={0.78}
-                      size={60}
-                      strokeWidth={6}
-                      label="78%"
-                      className="shrink-0"
-                    />
+                    <div className="text-[10px]">الإقامة 05:12</div>
                   </div>
-
-                  <div className="rounded-[18px] bg-[var(--slate)]/92 p-3.5 text-center">
-                    <div className="text-xs font-bold text-[var(--ivory)]">
-                      جاهز لتسجيل حضورك؟
-                    </div>
-                    <div className="mt-2.5 rounded-[12px] bg-[var(--amber)] py-2.5 text-xs font-bold text-[var(--night)]">
-                      سجّل حضور الفجر
-                    </div>
-                  </div>
+                </div>
+                <p className="text-xs">يعمل بدون إنترنت داخل المسجد</p>
+                <div className="mt-4 flex w-full gap-2 text-center text-[11px] font-bold">
+                  <span className="flex-1 rounded-full bg-[var(--slate)] py-2.5">رمز QR</span>
+                  <span className="flex-1 rounded-full bg-[var(--slate)] py-2.5">سجّل لصديق</span>
                 </div>
               </div>
             </div>
@@ -351,15 +345,15 @@ export default function DownloadClient() {
           <div className="flex flex-col items-start justify-between gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <h2 className="font-display flex items-center gap-2 text-base text-[var(--night)] sm:text-lg">
               <FileCheck2 className="h-5 w-5 shrink-0 text-[var(--accent-light)]" />
-              <span>الرابط المباشر والتحقق التشفيري من الملف</span>
+              <span>رابط التنزيل وبصمة الملف</span>
             </h2>
             {release?.versioned_url && (
               <a
                 href={release.versioned_url}
                 download={release.file_name}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-[12px] px-2 text-xs font-bold text-[var(--accent-light)] underline underline-offset-4 hover:opacity-80"
+                className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-[12px] px-2 text-xs font-bold text-[var(--accent-light)] underline underline-offset-4 hover:opacity-80"
               >
-                <span>تحميل النسخة المرقّمة ({release.file_name})</span>
+                <span className="break-all">تحميل الإصدار <bdi>{release.file_name}</bdi></span>
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" />
               </a>
             )}
@@ -369,10 +363,11 @@ export default function DownloadClient() {
             <div className="min-w-0 rounded-[18px] bg-[var(--paper)] p-4">
               <div className="mb-2.5 flex flex-col items-start justify-between gap-2 sm:flex-row sm:items-center">
                 <span className="text-xs font-bold text-[var(--dusk)]">
-                  الرابط المباشر الدائم (يتحدث تلقائياً):
+                  رابط أحدث إصدار
                 </span>
                 <button
                   type="button"
+                  disabled={!hasRelease}
                   onClick={() => copyText("apk", directApkFullUrl)}
                   className="fajr-press inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-[12px] bg-[var(--night)] px-4 py-2 text-xs font-bold text-[var(--amber)]"
                 >
@@ -393,7 +388,7 @@ export default function DownloadClient() {
                 dir="ltr"
                 className="block w-full break-all rounded-[12px] bg-[var(--ivory)] px-3 py-2.5 font-mono text-xs font-semibold text-[var(--night)]"
               >
-                {directApkFullUrl}
+                {hasRelease ? directApkFullUrl : "—"}
               </code>
             </div>
 
@@ -437,7 +432,7 @@ export default function DownloadClient() {
                 >
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   <span>
-                    ملف الإصدار غير متاح حالياً على الخادم. يرجى المحاولة مجدداً بعد قليل أو التحقق من نشر النسخة.
+                    تعذّر التحقق من ملف التطبيق. أعد المحاولة بعد قليل.
                   </span>
                 </div>
               )
@@ -450,7 +445,7 @@ export default function DownloadClient() {
           <div className="mb-5 flex flex-col items-start justify-between gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="min-w-0">
               <div className="text-xs font-bold text-[var(--amber)]">
-                بنيان التحفيز الأخلاقي للنشء (7–18 سنة)
+                متابعة التقدّم
               </div>
               <h2 className="font-display mt-1 text-xl leading-snug text-[var(--ivory)] sm:text-2xl">
                 مراتب الفجر الخمس — بدون إحراج أو كسر للعزيمة
@@ -530,11 +525,10 @@ export default function DownloadClient() {
                 ٣
               </div>
               <div className="font-display text-base text-[var(--night)]">
-                تسجيل 100% أوفلاين في المسجد
+                احفظ حضورك في المسجد
               </div>
               <p className="mt-2 text-xs leading-6 text-[var(--dusk)]">
-                داخل المسجد يعمل التطبيق بدون إنترنت عبر البلوتوث ورمز QR، ثم يُزامن
-                حضورك ونقاطك ومراتبك تلقائياً فور عودة الاتصال.
+                اضغط «تحقّق الآن» واتبع تعليمات الوجه. عند ظهور «حُفظ حضورك على الهاتف» يمكنك إغلاق التطبيق. افتحه عند عودة الاتصال لمتابعة الاعتماد.
               </p>
             </li>
           </ol>
@@ -546,10 +540,10 @@ export default function DownloadClient() {
             <WifiOff className="mt-0.5 h-5 w-5 shrink-0 text-[var(--emerald)]" />
             <div className="min-w-0">
               <div className="font-display text-sm text-[var(--night)]">
-                100% أوفلاين في المسجد
+                تسجيل دون إنترنت
               </div>
               <p className="mt-1 text-xs leading-5 text-[var(--dusk)]">
-                تحقق متبادل عبر البلوتوث وQR وساعة الهاتف المحمية مع طابور مزامنة فوري.
+                يتحقق الهاتف من القرب بالبلوتوث أو رمز QR أو الموقع.
               </p>
             </div>
           </div>

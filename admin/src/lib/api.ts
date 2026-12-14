@@ -379,17 +379,26 @@ async function request<T>(
     headers["X-Fajr-Admin-Gate"] = ADMIN_GATE_KEY;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    cache: "no-store",
-  });
-
-  const data = await res.json().catch(() => ({}));
+  const timeout = AbortSignal.timeout(25000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  let res: Response;
+  let body: unknown;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...options, signal, headers, cache: "no-store" });
+    body = res.status === 204 ? {} : await res.json().catch(() => null);
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new Error(timeout.aborted ? "طال انتظار الخادم. أعد المحاولة." : "تعذّر الاتصال بالخادم. تحقّق من الشبكة.");
+  }
+  if (timeout.aborted) throw new Error("طال انتظار الخادم. أعد المحاولة.");
+  if (res.ok && (!body || typeof body !== "object")) {
+    throw new Error("وصل رد غير متوقع من الخادم. تحقّق من الاتصال وأعد المحاولة.");
+  }
+  const data = (body ?? {}) as { errors?: Record<string, string[]>; message?: string };
   if (!res.ok) {
-    if (res.status === 401 && token && typeof window !== "undefined") {
+    if (res.status === 401 && token && path !== "/auth/logout" && typeof window !== "undefined") {
       // Expired or revoked console session: let the shell sign out cleanly.
-      window.dispatchEvent(new CustomEvent("fajr:session-expired"));
+      window.dispatchEvent(new CustomEvent("fajr:session-expired", { detail: token }));
     }
     const firstFieldError =
       data?.errors && typeof data.errors === "object"
@@ -457,6 +466,9 @@ export const fajrApi = {
       method: "POST",
       body: JSON.stringify({ identifier, password, platform: "web" }),
     }),
+
+  logout: (token: string) =>
+    request<{ logged_out: boolean }>("/auth/logout", token, { method: "POST" }),
 
   getOverview: (token: string) =>
     request<OverviewResponse>("/admin/overview", token),

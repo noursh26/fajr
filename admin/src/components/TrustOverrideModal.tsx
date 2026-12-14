@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useDialog } from "./admin/ui";
 import { ShieldAlert, X, Sparkles, Lock } from "lucide-react";
 import { fajrApi, UserItem } from "@/lib/api";
 
@@ -17,6 +18,7 @@ export default function TrustOverrideModal({
   onClose,
   onUpdated,
 }: Props) {
+  const dialog = useDialog(onClose);
   const [trustScore, setTrustScore] = useState<number>(
     Math.round(user.effective_trust_score * 100)
   );
@@ -55,6 +57,8 @@ export default function TrustOverrideModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#15242F]/70 p-4 backdrop-blur-xs"
+      ref={dialog}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="trust-modal-title"

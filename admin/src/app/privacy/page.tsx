@@ -9,7 +9,7 @@ export const metadata = {
 
 export default function PrivacyPolicyPage() {
   return (
-    <div className="min-h-dvh overflow-x-clip bg-[var(--paper)] px-4 py-6 text-[var(--night)] sm:px-5 sm:py-10">
+    <main className="min-h-dvh overflow-x-clip bg-[var(--paper)] px-4 py-6 text-[var(--night)] sm:px-5 sm:py-10">
       <div className="mx-auto w-full max-w-3xl space-y-6">
         <header className="fajr-courtyard-hero rounded-[24px] p-5 text-[var(--ivory)] shadow-xl sm:rounded-[28px] sm:p-8">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
@@ -28,8 +28,7 @@ export default function PrivacyPolicyPage() {
             سياسة الخصوصية وحماية الطلاب — «رجال الفجر»
           </h1>
           <p className="mt-2.5 text-sm leading-7 text-[var(--ivory)]/88">
-            آخر تحديث: ديسمبر 2026 · صفر إعلانات (Zero Ad SDKs) · صفر بيع أو مشاركة
-            للبيانات · لا حفظ لصور الوجوه الخام نهائياً.
+            آخر تحديث في ديسمبر 2026 · كيف يتحقق التطبيق من الحضور، وما الذي يُحفظ على الهاتف ويُرسل عند الاتصال.
           </p>
         </header>
 
@@ -56,7 +55,7 @@ export default function PrivacyPolicyPage() {
               يُشفَّر المتجه الرياضي للوجه بخوارزمية <strong className="text-[var(--night)]">AES-256-GCM</strong>{" "}
               ويُربط بمعرّف فريد (<span dir="ltr" className="font-mono text-xs">biometric_uid</span>)
               لكل حساب بهدف ضمان عدم تكرار الحسابات لنفس الشخص، ومنع انتحال الوجه أثناء
-              التسجيل، وتمكين المطابقة الدقيقة والآمنة دون إمكانية إعادة بناء صورة الوجه من المتجه.
+              التسجيل، ومقارنة بصمة التحقق بالبصمة المسجلة. تُعامل البصمة الرقمية كبيانات بيومترية حساسة.
             </p>
           </div>
 
@@ -87,33 +86,28 @@ export default function PrivacyPolicyPage() {
               ٤. الموقع الجغرافي والبلوتوث (أثناء نافذة الفجر فقط)
             </h2>
             <p className="text-[var(--dusk)]">
-              يُستخدم الموقع الجغرافي (GPS) والبلوتوث منخفض الطاقة (BLE) حصرياً عند
-              ضغط المستخدم على زر «سجّل حضور الفجر» داخل نافذة الـ 30 دقيقة بعد أذان
-              الفجر للتحقق من الوجود الفعلي في المسجد أوفلاين. لا يوجد أي تتبع في
-              الخلفية خارج وقت التسجيل.
+              عند بدء التحقق يقرأ الهاتف موقعك ويبحث عن الأجهزة القريبة. إذا توفرت قراءة للموقع يقارنها بنطاق المسجد قبل فتح الكاميرا.
+              يحفظ الهاتف السجل المعلّق مشفّرًا، وقد يتضمن الوقت والإحداثيات ومعرّفات القرب وبصمة التحقق عند مساعدة طالب آخر.
+              تُرسل هذه البيانات إلى الخادم عند المزامنة للبت في الحضور، ويُزال السجل من قائمة الانتظار بعد معالجة الرد.
             </p>
           </div>
 
           <div className="space-y-2 border-t border-[var(--border)] pt-4">
             <h2 className="font-display text-base text-[var(--night)]">
-              ٥. التشفير ما بعد الكمي وأمان البيانات
+              ٥. حماية بيانات الحضور
             </h2>
             <p className="text-[var(--dusk)]">
-              تُحمى الاتصالات بتشفير النقل الحديث (HTTPS/TLS 1.3)، وتُشفَّر
-              البيانات البيومترية الرياضية بـ AES-256-GCM، وتُوثَّق سجلات الأمان
-              بسلسلة تدقيق مربوطة بـ SHA3-256 وموقّعة بـ NIST FIPS 204 ML-DSA-65.
+              يوقّع الهاتف سجل الحضور بمفتاح الجهاز. يُستخدم الاتصال المشفّر لإرساله إلى الخادم والتحقق من توقيعه عند المزامنة.
             </p>
           </div>
 
           <div className="space-y-2 rounded-[18px] bg-[var(--action-needed)]/75 p-4">
             <h2 className="font-display flex items-center gap-2 text-base text-[var(--night)]">
               <Trash2 className="h-4 w-4 shrink-0 text-[var(--crimson)]" />
-              <span>٦. حق الحذف النهائي الفوري داخل التطبيق</span>
+              <span>٦. حذف الحساب</span>
             </h2>
             <p className="text-[var(--night)]/88">
-              يملك كل مستخدم أو ولي أمر زرّاً مباشراً داخل شاشة «حسابي والإعدادات»
-              في التطبيق لحذف الحساب وكافة البصمات الرياضية المشفّرة نهائياً وفوراً
-              من الهاتف ومن الخادم.
+              لحذف حسابك افتح «حسابي» واختر «حذف الحساب» وأكّد الطلب أثناء الاتصال. يُحذف أيضًا ما ينتظر المزامنة لهذا الحساب على هذا الهاتف. تسجيل الخروج وحده يُبقي سجلات الحضور المعلّقة.
             </p>
           </div>
         </section>
@@ -129,6 +123,6 @@ export default function PrivacyPolicyPage() {
           <span className="py-1">رجال الفجر · على الفجر منلتقي</span>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

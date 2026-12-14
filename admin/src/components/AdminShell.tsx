@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Award,
@@ -114,14 +114,25 @@ function checkinStatusMeta(status: string): { label: string; pillClass: string }
 }
 
 export default function AdminShell() {
+  // Remount the console on sign-out so the next session cannot inherit forms,
+  // search results, sensitive data or dialogs from the previous account.
+  const [session, setSession] = useState({ key: 0, message: "" });
+  const reset = useCallback((message = "") => {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(USER_STORAGE_KEY);
+    setSession((prev) => ({ key: prev.key + 1, message }));
+  }, []);
   return (
-    <ToastProvider>
-      <AdminConsole />
+    <ToastProvider key={session.key}>
+      <AdminConsole reset={reset} initialMessage={session.message} />
     </ToastProvider>
   );
 }
 
-function AdminConsole() {
+function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => void; initialMessage: string }) {
+  const menuToggle = useRef<HTMLButtonElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const revision = useRef(0);
   const [token, setToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
@@ -130,7 +141,7 @@ function AdminConsole() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(initialMessage || null);
 
   // Dashboard state
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -148,9 +159,10 @@ function AdminConsole() {
   } | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loadedUsersKey, setLoadedUsersKey] = useState<string | null>(null);
   const [usersRefreshTick, setUsersRefreshTick] = useState(0);
-    const [searchTerm, setSearchTerm] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
 
@@ -170,7 +182,7 @@ function AdminConsole() {
   const [newUserMosqueId, setNewUserMosqueId] = useState<string>("");
   const [newUserAge, setNewUserAge] = useState<"child" | "middle" | "high" | "adult">("child");
   const [newUserHasPhone, setNewUserHasPhone] = useState(false);
-  const [newUserPin, setNewUserPin] = useState("1234");
+  const [newUserPin, setNewUserPin] = useState("");
 
 
   useEffect(() => {
@@ -182,10 +194,12 @@ function AdminConsole() {
         if (!active) return;
         try {
           const parsed = JSON.parse(savedUser) as AuthUser;
+          if (parsed?.role !== "super_admin") throw new Error("Invalid session");
           setToken(savedToken);
           setAuthUser(parsed);
         } catch {
-          sessionStorage.clear();
+          sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+          sessionStorage.removeItem(USER_STORAGE_KEY);
         }
       });
     }
@@ -212,37 +226,42 @@ function AdminConsole() {
 
   const loadAll = useCallback(
     async (tok: string) => {
+      const request = ++revision.current;
       setLoading(true);
-      try {
-        const [ov, mq, au, ch, sr, cp, fr] = await Promise.all([
-          fajrApi.getOverview(tok),
-          fajrApi.getMosques(tok),
-          fajrApi.getAuditChain(tok),
-          fajrApi.getCheckins(tok),
-          fajrApi.getStudentLeaderboard(tok),
-          fajrApi.getCampaigns(tok),
-          fajrApi.getStreakFreezes(tok),
-        ]);
-        setOverview(ov);
-        setMosques(mq.mosques);
-        setAuditEntries(au.entries);
-        setAuditVerification(au.verification);
-        setCheckins(ch.checkins);
-        setStudentRankings(sr.entries);
-        setCampaigns(cp.campaigns);
-        setFreezes(fr.freezes);
+      setLoadError(null);
+      const results = await Promise.allSettled([
+        fajrApi.getOverview(tok),
+        fajrApi.getMosques(tok),
+        fajrApi.getAuditChain(tok),
+        fajrApi.getCheckins(tok),
+        fajrApi.getStudentLeaderboard(tok),
+        fajrApi.getCampaigns(tok),
+        fajrApi.getStreakFreezes(tok),
+      ]);
+      if (request !== revision.current) return;
+      const [ov, mq, au, ch, sr, cp, fr] = results;
+      if (ov.status === "fulfilled") setOverview(ov.value);
+      if (mq.status === "fulfilled") {
+        const list = mq.value.mosques;
+        setMosques(list);
         setNewUserMosqueId((prev) =>
-          prev || (mq.mosques.length > 0 ? String(mq.mosques[0].id) : "")
+          list.some((item) => String(item.id) === prev) ? prev : String(list[0]?.id ?? "")
         );
-      } catch (err) {
-        showNotice(
-          err instanceof Error ? err.message : "فشل تحميل البيانات من الخادم.", "error"
-        );
-      } finally {
-        setLoading(false);
       }
+      if (au.status === "fulfilled") {
+        setAuditEntries(au.value.entries);
+        setAuditVerification(au.value.verification);
+      }
+      if (ch.status === "fulfilled") setCheckins(ch.value.checkins);
+      if (sr.status === "fulfilled") setStudentRankings(sr.value.entries);
+      if (cp.status === "fulfilled") setCampaigns(cp.value.campaigns);
+      if (fr.status === "fulfilled") setFreezes(fr.value.freezes);
+      if (results.some((result) => result.status === "rejected")) {
+        setLoadError("تعذّر تحديث بعض البيانات. قد تكون الأرقام المعروضة غير مكتملة.");
+      }
+      setLoading(false);
     },
-    [showNotice]
+    [setNewUserMosqueId]
   );
 
   const usersQueryKey = token
@@ -293,16 +312,30 @@ function AdminConsole() {
   }, [token, loadAll]);
 
   useEffect(() => {
-    const onExpired = () => {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      sessionStorage.removeItem(USER_STORAGE_KEY);
-      setToken(null);
-      setAuthUser(null);
-      setLoginError("انتهت الجلسة — سجّل الدخول من جديد.");
+    const onExpired = (event: Event) => {
+      if (token && (event as CustomEvent).detail === token) reset("انتهت الجلسة. سجّل الدخول من جديد.");
     };
     window.addEventListener("fajr:session-expired", onExpired);
     return () => window.removeEventListener("fajr:session-expired", onExpired);
-  }, []);
+  }, [reset, token]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setMobileMenuOpen(false);
+      menuToggle.current?.focus();
+    };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [mobileMenuOpen]);
+
+  function navigate(tab: TabId) {
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: "instant" });
+    requestAnimationFrame(() => title.current?.focus({ preventScroll: true }));
+  }
 
   const refreshAll = useCallback(() => {
     if (!token) return;
@@ -315,9 +348,11 @@ function AdminConsole() {
     setLoginLoading(true);
     setLoginError(null);
     try {
-      const res = await fajrApi.login(identifier, password);
+      const res = await fajrApi.login(identifier.trim(), password);
+      setPassword("");
       if (res.user.role !== "super_admin") {
-        setLoginError("هذه اللوحة مخصصة للسوبر أدمن فقط.");
+        void fajrApi.logout(res.token).catch(() => {});
+        setLoginError("هذه اللوحة مخصصة لمدير النظام فقط.");
         return;
       }
       sessionStorage.setItem(TOKEN_STORAGE_KEY, res.token);
@@ -332,10 +367,8 @@ function AdminConsole() {
   }
 
   function handleLogout() {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(USER_STORAGE_KEY);
-    setToken(null);
-    setAuthUser(null);
+    if (token) void fajrApi.logout(token).catch(() => {});
+    reset();
   }
 
   async function handleCreateUser(e: React.FormEvent) {
@@ -351,8 +384,9 @@ function AdminConsole() {
         has_phone: newUserHasPhone,
       });
       setNewUserName("");
+      setNewUserPin("");
       setShowAddUser(false);
-      showNotice("تم إضافة الحساب بدرجة ثقة أولية 10% وتوثيقه كمّياً.");
+      showNotice("أُضيف الحساب بنجاح.");
       refreshAll();
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "فشل إضافة الحساب.", "error");
@@ -596,7 +630,7 @@ function AdminConsole() {
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--paper)] text-[var(--night)] lg:flex-row">
       {/* Sidebar — Deep Fajr Night (#15242F), sticky compact header on mobile */}
-      <aside className="sticky top-0 z-30 flex w-full flex-col justify-between bg-[var(--night)] px-4 py-2.5 text-[var(--ivory)] shadow-md lg:static lg:w-72 lg:shrink-0 lg:px-6 lg:py-8 lg:shadow-none">
+      <aside className="sticky top-0 z-30 flex max-h-dvh w-full flex-col justify-between overflow-y-auto overscroll-contain bg-[var(--night)] px-4 py-2.5 text-[var(--ivory)] shadow-md lg:h-dvh lg:w-72 lg:shrink-0 lg:px-6 lg:py-8 lg:shadow-none">
         <div>
           {/* Official Lockup (clear space, zero distortion/shadow) */}
           <div className="flex items-center justify-between lg:mb-10">
@@ -611,6 +645,7 @@ function AdminConsole() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              ref={menuToggle}
               aria-expanded={mobileMenuOpen}
               aria-controls="admin-sidebar-nav"
               className="fajr-press inline-flex min-h-11 items-center justify-center rounded-[14px] bg-[var(--slate)] px-4 py-2 text-xs font-bold text-[var(--amber)] lg:hidden"
@@ -632,10 +667,8 @@ function AdminConsole() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => navigate(item.id)}
                   className={`flex min-h-11 w-full items-center justify-between rounded-[18px] px-4 py-3 text-sm transition ${
                     active
                       ? "bg-[var(--slate)] font-bold text-[var(--amber)]"
@@ -708,7 +741,7 @@ function AdminConsole() {
               {activeNav.eyebrow}
             </div>
             <div className="flex items-center justify-between gap-2">
-              <h1 className="font-display text-xl text-[var(--night)] sm:text-3xl lg:text-4xl">
+              <h1 ref={title} tabIndex={-1} key={activeTab} className="fajr-section-title font-display text-xl text-[var(--night)] sm:text-3xl lg:text-4xl">
                 {activeNav.label}
               </h1>
               <button
@@ -761,6 +794,22 @@ function AdminConsole() {
           </div>
         </header>
 
+        {loadError && (
+          <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--action-needed)] px-4 py-3 text-sm">
+            <span>{loadError}</span>
+            <button type="button" className="fajr-btn fajr-btn-ghost" onClick={refreshAll}>إعادة المحاولة</button>
+          </div>
+        )}
+        {activeTab === "overview" && !overview && !loadError && (
+          <div role="status" aria-busy="true">
+            <span className="sr-only">جارٍ تحميل إحصاءات اليوم</span>
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+              {[1, 2, 3, 4].map((n) => <div key={n} className="fajr-skeleton h-36 rounded-[20px]" />)}
+            </div>
+            <div className="fajr-skeleton mt-6 h-60 rounded-[20px]" />
+          </div>
+        )}
+
         {/* ================================================================= */}
         {/* TAB 1: OVERVIEW                                                    */}
         {/* ================================================================= */}
@@ -809,7 +858,7 @@ function AdminConsole() {
                     جولات الإجماع اللامركزي للمساجد
                   </h2>
                   <span className="shrink-0 text-xs font-bold text-[var(--accent-light)]">
-                    Mutual BLE Graph
+                    التحقق المتبادل
                   </span>
                 </div>
 
@@ -826,7 +875,7 @@ function AdminConsole() {
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveTab("mosques");
+                        navigate("mosques");
                       }}
                       className="fajr-press min-h-11 w-full shrink-0 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
                     >
@@ -1318,7 +1367,13 @@ function AdminConsole() {
                     required
                     value={newUserPin}
                     onChange={(e) => setNewUserPin(e.target.value)}
-                    placeholder="1234"
+                    type="password"
+                    minLength={4}
+                    maxLength={6}
+                    pattern="[0-9]{4,6}"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    placeholder="••••"
                     className="min-h-11 w-full rounded-[14px] border border-[var(--border)] bg-[var(--ivory)] px-4 py-2.5 font-mono text-base sm:text-sm"
                     dir="ltr"
                   />
@@ -1335,7 +1390,7 @@ function AdminConsole() {
                 <div className="flex justify-end gap-2.5 md:col-span-3">
                   <button
                     type="button"
-                    onClick={() => setShowAddUser(false)}
+                    onClick={() => { setNewUserPin(""); setShowAddUser(false); }}
                     className="min-h-11 flex-1 rounded-[14px] bg-[var(--ivory)] px-4 py-2.5 text-sm font-bold text-[var(--night)] sm:flex-none"
                   >
                     إلغاء
@@ -2008,15 +2063,15 @@ function StatCard({
   pillClass: string;
 }) {
   return (
-    <div className="fajr-card-lift min-w-0 rounded-[20px] bg-[var(--sand-panel)] p-4 sm:rounded-[24px] sm:p-6">
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-xs font-bold text-[var(--night)] sm:text-sm">{label}</span>
+    <div className="fajr-card-lift min-w-0 rounded-[20px] bg-[var(--ivory)] p-3 sm:rounded-[24px] sm:p-6">
+      <div className="flex min-h-9 items-center justify-between gap-1.5">
+        <span className="text-xs font-bold leading-5 text-[var(--night)] sm:text-sm">{label}</span>
         <span className={`fajr-pill ${pillClass} shrink-0 !p-1.5 sm:!p-2`}>{icon}</span>
       </div>
       <div className="tabular-nums font-display mt-2 text-2xl text-[var(--night)] sm:mt-3 sm:text-4xl">
         {value}
       </div>
-      <div className="mt-1 truncate text-[11px] font-medium text-[var(--dusk)] sm:mt-1.5 sm:text-xs">{sub}</div>
+      <div className="mt-1 text-[11px] font-medium leading-5 text-[var(--dusk)] sm:mt-1.5 sm:text-xs">{sub}</div>
     </div>
   );
 }
