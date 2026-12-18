@@ -2,9 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-import '../design/tokens.dart';
 import '../design/theme.dart';
-import '../design/visuals.dart';
+import '../design/tokens.dart';
 import '../features/auth/welcome_screen.dart';
 import '../features/intro/fajr_intro.dart';
 import 'app_scope.dart';
@@ -16,7 +15,7 @@ class FajrApp extends StatelessWidget {
   final AppServices services;
   final bool restoreSession;
 
-  /// Plays the "First Light" opening on launch. Off by default in tests (they pass
+  /// Plays the logo transition on launch. Off by default in tests (they pass
   /// restoreSession: false); can be forced on to test the intro itself.
   final bool? showIntro;
 
@@ -65,6 +64,7 @@ class SessionGate extends StatefulWidget {
 }
 
 class _SessionGateState extends State<SessionGate> {
+  final _markKey = GlobalKey(debugLabel: 'launch mark');
   bool _loading = true;
   late bool _introVisible = widget.intro;
 
@@ -72,6 +72,13 @@ class _SessionGateState extends State<SessionGate> {
   void initState() {
     super.initState();
     _boot();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Changing the system setting later must never replay the launch screen.
+    if (Motion.reduced(context)) _introVisible = false;
   }
 
   Future<void> _boot() async {
@@ -99,16 +106,25 @@ class _SessionGateState extends State<SessionGate> {
       listenable: services.session,
       builder: (context, _) {
         final current = services.session.session;
+        final opening = _introVisible;
         final Widget child;
         if (_loading) {
-          child = const _Splash(key: ValueKey('splash'));
+          child = ColoredBox(
+            key: const ValueKey('splash'),
+            color: FajrIntro.background,
+            child: opening
+                ? null
+                : const Center(
+                    child: SizedBox.square(dimension: FajrIntro.initialSize, child: DawnSymbol(progress: 0))),
+          );
         } else if (current == null) {
-          child = const WelcomeScreen(key: ValueKey('welcome'));
+          child = WelcomeScreen(key: const ValueKey('welcome'), markKey: opening ? null : _markKey);
         } else {
           child = AppShell(key: ValueKey('shell-${current.userId}'));
         }
         final gate = AnimatedSwitcher(
-          duration: Motion.of(context, const Duration(milliseconds: 420)),
+          // During launch only the overlay animates. The destination stays fixed.
+          duration: opening ? Duration.zero : Motion.of(context, const Duration(milliseconds: 420)),
           switchInCurve: Motion.enter,
           switchOutCurve: Curves.easeOut,
           transitionBuilder: (c, a) => FadeTransition(
@@ -117,38 +133,17 @@ class _SessionGateState extends State<SessionGate> {
           ),
           child: child,
         );
-        // Respect "reduce motion": skip straight to the plain splash/app.
-        if (!_introVisible || Motion.reduced(context)) return gate;
         return Stack(fit: StackFit.expand, children: [
-          gate,
-          FajrIntro(
-            ready: !_loading,
-            onDone: () {
-              if (mounted) setState(() => _introVisible = false);
-            },
-          ),
+          ExcludeFocus(excluding: opening, child: ExcludeSemantics(excluding: opening, child: gate)),
+          if (opening)
+            FajrIntro(
+              toWelcome: current == null,
+              markKey: _markKey,
+              ready: !_loading,
+              onDone: () => setState(() => _introVisible = false),
+            ),
         ]);
       },
-    );
-  }
-}
-
-class _Splash extends StatelessWidget {
-  const _Splash({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final p = FajrPalette.of(context);
-    return Scaffold(
-      backgroundColor: p.background,
-      body: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const DawnHorizon(height: 220),
-          const SizedBox(height: Gap.lg),
-          Text('رجال الفجر', style: Theme.of(context).textTheme.headlineMedium),
-        ],
-      ),
     );
   }
 }

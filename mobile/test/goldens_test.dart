@@ -6,6 +6,7 @@
 library;
 
 import 'package:fajr_mobile/core/ai/liveness.dart';
+import 'package:fajr_mobile/design/scene.dart';
 import 'package:fajr_mobile/features/account/account_screen.dart';
 import 'package:fajr_mobile/features/auth/login_screen.dart';
 import 'package:fajr_mobile/features/auth/register_flow.dart';
@@ -29,6 +30,14 @@ void main() {
 
     testWidgets('welcome $tag', (tester) async {
       setPhone(tester, brightness: b);
+      await tester.pumpWidget(const SizedBox());
+      final context = tester.element(find.byType(SizedBox));
+      final photo = AssetImage(b == Brightness.dark ? BrandArt.sanctuary : BrandArt.welcome);
+      // The dark welcome and Today share a photo. Keep preloading local to this test.
+      addTearDown(() async {
+        await photo.evict();
+      });
+      await tester.runAsync(() => precacheImage(photo, context));
       await pumpApp(tester, fakeServices());
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/welcome_$tag.png'));
       await unmount(tester);

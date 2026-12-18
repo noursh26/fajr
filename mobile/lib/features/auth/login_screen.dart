@@ -8,6 +8,7 @@ import '../../design/motion.dart';
 import '../../design/tokens.dart';
 import '../../design/visuals.dart';
 import '../face/face_scan_screen.dart';
+import 'auth_action.dart';
 
 enum _LoginStage { identify, pin }
 
@@ -151,7 +152,10 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: Gap.lg),
-        FadeSlideIn(index: 3, child: FajrButton(label: 'التالي', icon: Icons.arrow_forward_rounded, onPressed: _toPin)),
+        AuthAction.login.transition(
+          context,
+          FajrButton(label: 'التالي', icon: Icons.arrow_forward_rounded, onPressed: _toPin),
+        ),
         const SizedBox(height: Gap.xl),
         FadeSlideIn(
           index: 4,

@@ -11,6 +11,7 @@ import '../../design/motion.dart';
 import '../../design/tokens.dart';
 import '../../design/visuals.dart';
 import '../face/face_scan_screen.dart';
+import 'auth_action.dart';
 import 'login_screen.dart' show FajrBackButton;
 
 enum RegStep { name, age, mosque, pin, pinConfirm, face, guardian, review }
@@ -373,11 +374,14 @@ class _RegisterFlowState extends State<RegisterFlow> {
               if (!isPinStep)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(Gap.screen, Gap.xs, Gap.screen, Gap.md),
-                  child: FajrButton(
-                    label: _step == RegStep.review ? 'إنشاء الحساب' : 'متابعة',
-                    icon: _step == RegStep.review ? Icons.check_rounded : Icons.arrow_forward_rounded,
-                    loading: _submitting,
-                    onPressed: _submitting ? null : _next,
+                  child: AuthAction.register.transition(
+                    context,
+                    FajrButton(
+                      label: _step == RegStep.review ? 'إنشاء الحساب' : 'متابعة',
+                      icon: _step == RegStep.review ? Icons.check_rounded : Icons.arrow_forward_rounded,
+                      loading: _submitting,
+                      onPressed: _submitting ? null : _next,
+                    ),
                   ),
                 ),
             ],
@@ -392,9 +396,9 @@ class _RegisterFlowState extends State<RegisterFlow> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        FadeSlideIn(child: Text(title, style: t.headlineMedium)),
+        Text(title, style: t.headlineMedium),
         const SizedBox(height: Gap.xs),
-        FadeSlideIn(index: 1, child: Text(subtitle, style: t.bodyLarge?.copyWith(color: FajrPalette.of(context).secondaryLabel))),
+        Text(subtitle, style: t.bodyLarge?.copyWith(color: FajrPalette.of(context).secondaryLabel)),
         const SizedBox(height: Gap.xl),
       ],
     );
