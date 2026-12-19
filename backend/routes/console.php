@@ -1,6 +1,7 @@
 <?php
 
 use App\Domain\Points\PointsLedgerService;
+use App\Models\AuditChainEntry;
 use App\Models\Campaign;
 use App\Services\PostQuantumAuditService;
 use Illuminate\Support\Facades\Artisan;
@@ -24,6 +25,12 @@ Artisan::command('fajr:reconcile-points', function (PointsLedgerService $ledger)
 Artisan::command('fajr:verify-audit', function () {
     $result = app(PostQuantumAuditService::class)->verifyChain(PHP_INT_MAX);
     if (! $result['valid'] || ! $result['complete']) {
-        throw new RuntimeException('Audit verification failed at entry '.($result['failed_entry_id'] ?? 'unknown'));
+        $entry = AuditChainEntry::find($result['failed_entry_id']);
+        if ($entry) {
+            $this->error(sprintf('Audit failure at %d, schema %d, action %s, actor missing %d, mosque missing %d',
+                $entry->id, $entry->format_version, preg_replace('/[^a-z_]/', '', $entry->action),
+                $entry->actor_id === null, $entry->mosque_id === null));
+        }
+        throw new RuntimeException('Audit verification failed.');
     }
 })->dailyAt('02:00')->withoutOverlapping();

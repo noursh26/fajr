@@ -79,6 +79,35 @@ class PostQuantumAuditService
         return hash('sha3-256', 'fajr:audit:v2:'.json_encode($fields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
+    private function legacyDigest(AuditChainEntry $row, string $previous, string $timestamp): string
+    {
+        $json = json_encode($row->payload_json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $digest = fn ($actor, $mosque) => hash('sha3-256', implode('|', [
+            $previous, $row->action, $actor, $mosque, $row->subject_type, $row->subject_id, $timestamp, $json,
+        ]));
+        $original = $digest($row->actor_id, $row->mosque_id);
+        if (hash_equals($original, $row->entry_hash_sha3)) {
+            return $original;
+        }
+
+        // V1 used nullable foreign keys. A deleted subject may still be identified
+        // by the original event. Its signed digest and signature must both match.
+        $actor = $row->actor_id;
+        if ($actor === null && $row->subject_type === 'user' && $row->subject_id &&
+            ! DB::table('users')->where('id', $row->subject_id)->exists()) {
+            $actor = $row->subject_id;
+        }
+        $mosque = $row->mosque_id;
+        if ($mosque === null) {
+            $ref = $row->subject_type === 'mosque' ? $row->subject_id : ($row->payload_json['mosque_id'] ?? null);
+            if ($ref && ! DB::table('mosques')->where('id', $ref)->exists()) {
+                $mosque = $ref;
+            }
+        }
+
+        return $digest($actor, $mosque);
+    }
+
     public function verifyChain(int $limit = 500): array
     {
         $last = AuditChainEntry::max('id') ?? 0;
@@ -99,8 +128,7 @@ class PostQuantumAuditService
                     $hash = $this->digest([$previous, $row->action, $identity, $row->subject_type, $row->subject_id, $timestamp, $row->payload_json, $row->ip_address]);
                 } elseif ($row->format_version === 1) {
                     $matches = true;
-                    $hash = hash('sha3-256', implode('|', [$previous, $row->action, $row->actor_id, $row->mosque_id, $row->subject_type, $row->subject_id, $timestamp,
-                        json_encode($row->payload_json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)]));
+                    $hash = $this->legacyDigest($row, $previous, $timestamp);
                 } else {
                     throw new \UnexpectedValueException;
                 }

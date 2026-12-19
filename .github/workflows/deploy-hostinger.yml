@@ -223,16 +223,10 @@ jobs:
           restore-keys: |
             pub-${{ runner.os }}-
 
-      - name: Cache Android NDK (avoids 90s re-download/unzip)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: /usr/local/lib/android/sdk/ndk
-          key: android-ndk-${{ runner.os }}-v1
-
       - name: Setup Gradle with official Build & Dependency Cache
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
 
       - name: Generate Android wrapper & configure Release signing
         env:
@@ -503,6 +497,9 @@ jobs:
             ln -s "$LIVE/.env" .env
             "$PHP_BIN" artisan route:list > /dev/null
             "$PHP_BIN" "$JOB/infra/hostinger/backup-database.php" "$BACKUP"
+            if "$PHP_BIN" artisan migrate:status | grep -q "harden_attendance_integrity.*Ran"; then
+              "$PHP_BIN" artisan fajr:verify-audit
+            fi
             rsync -a "${BACKEND_FILTER[@]}" "$LIVE/" "$BACKUP/backend/"
           fi
           restore_previous() {

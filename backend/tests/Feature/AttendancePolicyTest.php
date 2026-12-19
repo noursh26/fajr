@@ -152,6 +152,23 @@ class AttendancePolicyTest extends TestCase
         $this->assertEquals(5, StreakState::first()->total_points);
     }
 
+    public function test_legacy_signed_mosque_survives_fk_deletion_but_not_edited_payload(): void
+    {
+        $audit = app(PostQuantumAuditService::class);
+        $row = $audit->record('mosque_created', ['id' => $this->m->id], $this->admin->id, $this->m->id, 'mosque', $this->m->id);
+        $hash = hash('sha3-256', implode('|', [$row->prev_hash_sha3, $row->action, $row->actor_id,
+            $row->mosque_id, $row->subject_type, $row->subject_id, $row->created_at->toIso8601String(), json_encode($row->payload_json)]));
+        $key = (new \ReflectionMethod($audit, 'getSigningKey'))->invoke($audit);
+        $row->update(['format_version' => 1, 'identity_snapshot' => null, 'entry_hash_sha3' => $hash,
+            'pqc_signature_b64' => base64_encode($key->sign($hash, 'fajr-audit-chain-v1')->bytes())]);
+        $this->assertTrue($audit->verifyChain()['valid']);
+        $this->m->delete();
+        $this->assertNull($row->fresh()->mosque_id);
+        $this->assertTrue($audit->verifyChain()['valid']);
+        $row->update(['payload_json' => ['id' => 999]]);
+        $this->assertFalse($audit->verifyChain()['valid']);
+    }
+
     public function test_limited_audit(): void
     {
         $audit = app(PostQuantumAuditService::class);
