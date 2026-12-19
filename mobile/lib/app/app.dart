@@ -1,6 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../design/theme.dart';
 import '../design/tokens.dart';
@@ -33,11 +32,7 @@ class FajrApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         locale: const Locale('ar'),
         supportedLocales: const [Locale('ar')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: FajrTheme.build(Brightness.light),
         darkTheme: FajrTheme.build(Brightness.dark),
         themeMode: ThemeMode.system,

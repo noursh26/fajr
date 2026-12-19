@@ -1,6 +1,6 @@
 import 'package:fajr_mobile/app/checkin_engine.dart';
 import 'package:fajr_mobile/features/home/today_screen.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
 import 'package:fajr_mobile/app/app.dart';
 import 'package:flutter_test/flutter_test.dart';

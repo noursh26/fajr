@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Fajr design tokens — Apple-inspired, solid surfaces (no blur / glass so it
 /// renders identically on every phone), continuous fully-rounded corners.

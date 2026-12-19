@@ -3,9 +3,8 @@ import 'dart:io';
 import 'package:fajr_mobile/app/app.dart';
 import 'package:fajr_mobile/app/app_scope.dart';
 import 'package:fajr_mobile/design/theme.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 bool _fontsLoaded = false;
@@ -58,7 +57,7 @@ Future<void> pumpScreen(WidgetTester tester, AppServices services, Widget child,
       debugShowCheckedModeBanner: false,
       locale: const Locale('ar'),
       supportedLocales: const [Locale('ar')],
-      localizationsDelegates: const [GlobalMaterialLocalizations.delegate, GlobalWidgetsLocalizations.delegate, GlobalCupertinoLocalizations.delegate],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: FajrTheme.build(Brightness.light),
       darkTheme: FajrTheme.build(Brightness.dark),
       themeMode: brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,

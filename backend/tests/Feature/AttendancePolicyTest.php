@@ -187,6 +187,24 @@ class AttendancePolicyTest extends TestCase
         $this->assertEquals([422, null], [$r->status(), $r->json('checkin.points_awarded')]);
     }
 
+    public function test_legacy_face_templates_obey_current_retention_limits(): void
+    {
+        $this->student->biometric()->create([
+            'encrypted_centroid_aes256gcm' => 'sample',
+            'guardian_encrypted_centroid_aes256gcm' => 'guardian',
+            'guardian_liveness_score' => 0.9,
+            'enrolled_at' => now()->utc(), 'expires_at' => now()->utc()->addYears(10),
+        ]);
+        $this->travel(25)->hours();
+        $this->artisan('fajr:purge-ephemeral-probes')->assertSuccessful();
+        $template = $this->student->biometric()->firstOrFail();
+        $this->assertNull($template->guardian_encrypted_centroid_aes256gcm);
+        $this->assertNull($template->guardian_liveness_score);
+        $this->travel(1)->year();
+        $this->artisan('fajr:purge-ephemeral-probes')->assertSuccessful();
+        $this->assertDatabaseMissing('user_biometrics', ['user_id' => $this->student->id]);
+    }
+
     public function test_deletion_retention(): void
     {
         $r = $this->record();

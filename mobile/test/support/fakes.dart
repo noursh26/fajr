@@ -9,7 +9,7 @@ import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
 import 'package:fajr_mobile/features/face/face_scan_screen.dart';
 import 'package:fajr_mobile/features/home/dawn_dial.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 const demoSession = UserSession(
   token: 't',

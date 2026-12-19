@@ -51,6 +51,9 @@ mobile/ios/Runner/GeneratedPluginRegistrant.*
 # Failure diffs written by golden tests
 mobile/test/failures/
 
+# Private Hostinger account metadata
+/.hostinger/
+
 # OS & IDEs
 .DS_Store
 Thumbs.db

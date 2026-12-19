@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - id: filter
         run: |
@@ -76,7 +76,7 @@ jobs:
           echo "Changed files in this push:"
           echo "$FILES"
 
-          BACKEND=$(echo "$FILES" | grep -qE '^(backend/|infra/hostinger/deploy-backend\.sh|\.github/workflows/deploy-hostinger\.yml)' && echo true || echo false)
+          BACKEND=$(echo "$FILES" | grep -qE '^(backend/|infra/hostinger/(deploy-backend\.sh|backup-database\.php)|\.github/workflows/deploy-hostinger\.yml)' && echo true || echo false)
           ADMIN=$(echo "$FILES" | grep -qE '^(admin/|infra/hostinger/public_html\.htaccess|infra/hostinger/laravel-api\.php|\.github/workflows/deploy-hostinger\.yml)' && echo true || echo false)
           MOBILE=$(echo "$FILES" | grep -qE '^mobile/' && echo true || echo false)
           ANY=$( [ "$BACKEND" = "true" ] || [ "$ADMIN" = "true" ] || [ "$MOBILE" = "true" ] && echo true || echo false )
@@ -212,6 +212,7 @@ jobs:
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
+          flutter-version: '3.50.2'
           cache: true
 
       - name: Cache Dart Pub packages
@@ -286,7 +287,7 @@ jobs:
           VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")
           echo "$VERIFY_OUT"
           EXPECTED=$(printf '%s' "$RELEASE_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
-          ACTUAL=$(printf '%s\n' "$VERIFY_OUT" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          ACTUAL=$(printf '%s\n' "$VERIFY_OUT" | awk '/^(Signer #1|V[0-9.]+ Signer:) certificate SHA-256 digest:/ {print tolower($NF)}' | sort -u)
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ && "$ACTUAL" == "$EXPECTED" ]] || { echo "Unexpected release signing certificate"; exit 1; }
           echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" || { echo "ERROR: APK missing v2 signature!" >&2; exit 1; }
           echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" || { echo "ERROR: APK missing v3 signature!" >&2; exit 1; }
@@ -470,7 +471,7 @@ jobs:
           cd "$APP_DIR"
           APP_DIR=$(pwd -P)
           PUBLIC_HTML_DIR=$(realpath -e "$PUBLIC_HTML_DIR")
-          [[ "$APP_DIR" != / && "$PUBLIC_HTML_DIR" != / && "$APP_DIR" != "$PUBLIC_HTML_DIR" ]]
+          [[ "$APP_DIR" != / && "$PUBLIC_HTML_DIR" != / && "$APP_DIR/" != "$PUBLIC_HTML_DIR/"* ]]
           command -v rsync >/dev/null
           git fetch --depth 1 origin "$DEPLOY_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$DEPLOY_SHA"
@@ -501,6 +502,7 @@ jobs:
             "$PHP_BIN" "$COMPOSER_BIN" check-platform-reqs --no-dev
             ln -s "$LIVE/.env" .env
             "$PHP_BIN" artisan route:list > /dev/null
+            "$PHP_BIN" "$JOB/infra/hostinger/backup-database.php" "$BACKUP"
             rsync -a "${BACKEND_FILTER[@]}" "$LIVE/" "$BACKUP/backend/"
           fi
           restore_previous() {

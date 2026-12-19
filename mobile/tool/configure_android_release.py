@@ -7,6 +7,8 @@ fragile sed patches.
 """
 
 from pathlib import Path
+import json
+import shutil
 import re
 import sys
 
@@ -110,22 +112,44 @@ def patch_app_build_gradle(path: Path) -> None:
     print(f"[configure-release] Patched {path}")
 
 
-def patch_root_build_gradle(path: Path) -> None:
-    text = path.read_text(encoding="utf-8")
-    marker = "// fajr-tflite-jvm11-fix"
-    if marker not in text:
-        snippet = f"""
-{marker}
-subprojects {{
-    if (name == "tflite_flutter") {{
-        tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile::class.java).configureEach {{
-            compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
-        }}
-    }}
-}}
-"""
-        path.write_text(text + snippet, encoding="utf-8")
-        print(f"[configure-release] Appended tflite_flutter JVM_11 alignment to {path}")
+def configure_android_libraries(settings: Path) -> None:
+    """Build the locked plugin sources with AGP 9, without editing the shared pub cache.
+
+    BLE still uses the old Kotlin plugin. ONNX and WorkManager support AGP 9
+    but also contain a legacy KGP branch. Flutter scans the entire build file.
+    Keep the upstream dependency declarations and manifest selection intact.
+    """
+    metadata = json.loads(Path(".flutter-plugins-dependencies").read_text(encoding="utf-8"))
+    plugins = {item["name"]: Path(item["path"]) for item in metadata["plugins"]["android"]}
+    names = ("ble_peripheral", "flutter_onnxruntime", "workmanager_android")
+    for name in names:
+        source = plugins[name] / "android"
+        script = (source / "build.gradle").read_text(encoding="utf-8")
+        if name == "ble_peripheral":
+            script = script.replace("apply plugin: 'kotlin-android'", "")
+            script = re.sub(r"    kotlinOptions \{[^}]*\}", "", script)
+            script = script.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
+        else:
+            script, count = re.subn(r"(?ms)^if \(!builtInKotlin\) \{.*?^\}", "", script)
+            if count != 1:
+                raise RuntimeError(f"Review built-in Kotlin support in {name} after its upgrade")
+
+        # AGP 9 discovers src/main/kotlin without extra Java source directories.
+        script = re.sub(r"(?m)^\s*(main|test)\.java\.srcDirs \+= .*$", "", script)
+        script = re.sub(r"(?m)^\s*classpath.*kotlin-gradle-plugin.*$", "", script)
+        target = Path(".dart_tool/fajr-android") / name
+        target.mkdir(parents=True, exist_ok=True)
+        if (target / "src").exists():
+            shutil.rmtree(target / "src")
+        shutil.copytree(source / "src", target / "src")
+        (target / "build.gradle").write_text(script, encoding="utf-8")
+
+    content = settings.read_text(encoding="utf-8")
+    marker = "// Fajr AGP 9 plugin modules"
+    content = content.split(marker)[0].rstrip() + "\n\n" + marker + "\n"
+    for name in names:
+        content += f'project(":{name}").projectDir = file("../.dart_tool/fajr-android/{name}")\n'
+    settings.write_text(content, encoding="utf-8")
 
 
 def patch_gradle_properties(path: Path) -> None:
@@ -135,7 +159,7 @@ def patch_gradle_properties(path: Path) -> None:
         "org.gradle.parallel": "true",
         "org.gradle.caching": "true",
         "kotlin.incremental": "true",
-        "kotlin.jvm.target.validation.mode": "warning",
+        "android.builtInKotlin": "true",
     }
     lines = text.splitlines()
     for key, val in desired.items():
@@ -155,7 +179,7 @@ def patch_gradle_properties(path: Path) -> None:
 def main() -> int:
     android_dir = Path("android")
     app_gradle = android_dir / "app" / "build.gradle.kts"
-    root_gradle = android_dir / "build.gradle.kts"
+    settings = android_dir / "settings.gradle.kts"
     gradle_props = android_dir / "gradle.properties"
 
     if not app_gradle.exists():
@@ -163,7 +187,7 @@ def main() -> int:
         return 1
 
     patch_app_build_gradle(app_gradle)
-    patch_root_build_gradle(root_gradle)
+    configure_android_libraries(settings)
     patch_gradle_properties(gradle_props)
     return 0
 
