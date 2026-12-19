@@ -79,7 +79,7 @@ class PostQuantumAuditService
         return hash('sha3-256', 'fajr:audit:v2:'.json_encode($fields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
-    private function legacyDigest(AuditChainEntry $row, string $previous, string $timestamp): string
+    private function legacyDigest(AuditChainEntry $row, string $previous, string $timestamp, array $history): string
     {
         $json = json_encode($row->payload_json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $digest = fn ($actor, $mosque) => hash('sha3-256', implode('|', [
@@ -90,22 +90,40 @@ class PostQuantumAuditService
             return $original;
         }
 
-        // V1 used nullable foreign keys. A deleted subject may still be identified
-        // by the original event. Its signed digest and signature must both match.
-        $actor = $row->actor_id;
-        if ($actor === null && $row->subject_type === 'user' && $row->subject_id &&
-            ! DB::table('users')->where('id', $row->subject_id)->exists()) {
-            $actor = $row->subject_id;
+        // A V1 foreign key was set to NULL on deletion. Use only references
+        // from the event or previously verified events for a now-deleted row.
+        $actors = [$row->actor_id];
+        $mosques = [$row->mosque_id];
+        if ($row->actor_id === null) {
+            $actors = array_merge($actors, $this->deletedReferences('users', [
+                $row->subject_type === 'user' ? $row->subject_id : null,
+                $row->payload_json['user_id'] ?? null, $row->payload_json['actor_id'] ?? null,
+                ...array_keys($history['users']),
+            ]));
         }
-        $mosque = $row->mosque_id;
-        if ($mosque === null) {
-            $ref = $row->subject_type === 'mosque' ? $row->subject_id : ($row->payload_json['mosque_id'] ?? null);
-            if ($ref && ! DB::table('mosques')->where('id', $ref)->exists()) {
-                $mosque = $ref;
+        if ($row->mosque_id === null) {
+            $mosques = array_merge($mosques, $this->deletedReferences('mosques', [
+                $row->subject_type === 'mosque' ? $row->subject_id : null,
+                $row->payload_json['mosque_id'] ?? null, ...array_keys($history['mosques']),
+            ]));
+        }
+        foreach ($actors as $actor) {
+            foreach ($mosques as $mosque) {
+                $restored = $digest($actor, $mosque);
+                if (hash_equals($restored, $row->entry_hash_sha3)) {
+                    return $restored;
+                }
             }
         }
 
-        return $digest($actor, $mosque);
+        return $original;
+    }
+
+    private function deletedReferences(string $table, array $references): array
+    {
+        $ids = array_unique(array_filter($references, fn ($id) => is_int($id) && $id > 0));
+
+        return array_diff($ids, DB::table($table)->whereIntegerInRaw('id', $ids)->pluck('id')->all());
     }
 
     public function verifyChain(int $limit = 500): array
@@ -116,6 +134,7 @@ class PostQuantumAuditService
         $vk = $this->getVerificationKey();
         $previous = str_repeat('0', 64);
         $checked = 0;
+        $history = ['users' => [], 'mosques' => []];
         foreach ($query->orderBy('id')->limit(max(0, $limit))->cursor() as $row) {
             $checked++;
             $ok = false;
@@ -128,7 +147,7 @@ class PostQuantumAuditService
                     $hash = $this->digest([$previous, $row->action, $identity, $row->subject_type, $row->subject_id, $timestamp, $row->payload_json, $row->ip_address]);
                 } elseif ($row->format_version === 1) {
                     $matches = true;
-                    $hash = $this->legacyDigest($row, $previous, $timestamp);
+                    $hash = $this->legacyDigest($row, $previous, $timestamp, $history);
                 } else {
                     throw new \UnexpectedValueException;
                 }
@@ -141,6 +160,9 @@ class PostQuantumAuditService
             }
             if (! $ok) {
                 return ['valid' => false, 'checked' => $checked, 'total' => $total, 'complete' => false, 'failed_entry_id' => $row->id, 'reason' => 'Audit content, link or signature could not be verified.'];
+            }
+            if ($row->subject_id && in_array($row->subject_type, ['user', 'mosque'], true)) {
+                $history[$row->subject_type.'s'][(int) $row->subject_id] = true;
             }
             $previous = $row->entry_hash_sha3;
         }
