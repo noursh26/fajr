@@ -229,7 +229,10 @@ class PointsSummary {
       hint: j['hint'] as String?,
       rules: ((j['rules'] as List?) ?? const [])
           .whereType<Map>()
-          .map((r) => PointsRuleInfo(name: r['name'] as String? ?? '', kind: r['kind'] as String? ?? '', description: r['description'] as String? ?? ''))
+          .map((r) => PointsRuleInfo(
+              name: r['name'] as String? ?? '',
+              kind: r['kind'] as String? ?? '',
+              description: r['description'] as String? ?? ''))
           .toList(),
       timeline: ((j['timeline'] as List?) ?? const []).whereType<Map<String, dynamic>>().map(PointsEntry.fromJson).toList(),
     );
@@ -244,7 +247,8 @@ class LeaderEntry {
   final int streak;
   final bool isMe;
 
-  const LeaderEntry({required this.rank, required this.name, this.subtitle, required this.points, this.streak = 0, this.isMe = false});
+  const LeaderEntry(
+      {required this.rank, required this.name, this.subtitle, required this.points, this.streak = 0, this.isMe = false});
 
   factory LeaderEntry.fromJson(Map<String, dynamic> j, {int? myId}) => LeaderEntry(
         rank: _i(j['rank']),
@@ -254,36 +258,6 @@ class LeaderEntry {
         streak: _i(j['current_streak'] ?? j['longest_streak']),
         isMe: myId != null && _i(j['student_id'] ?? j['user_id'], -1) == myId,
       );
-}
-
-class RosterStudent {
-  final int id;
-  final String name;
-  final String? shortCode;
-  final String ageGroup;
-  final int totalPoints;
-  final int currentStreak;
-
-  const RosterStudent({required this.id, required this.name, this.shortCode, this.ageGroup = 'high', required this.totalPoints, this.currentStreak = 0});
-
-  factory RosterStudent.fromJson(Map<String, dynamic> j) => RosterStudent(
-        id: _i(j['id']),
-        name: j['name'] as String? ?? '',
-        shortCode: j['short_code'] as String?,
-        ageGroup: j['age_group'] as String? ?? 'high',
-        totalPoints: _i(j['total_points']),
-        currentStreak: _i(j['current_streak']),
-      );
-
-  RosterStudent withPoints(int p) => RosterStudent(id: id, name: name, shortCode: shortCode, ageGroup: ageGroup, totalPoints: p, currentStreak: currentStreak);
-}
-
-class PointsRoster {
-  final int maxPerAction;
-  final List<(String, String)> categories;
-  final List<RosterStudent> students;
-
-  const PointsRoster({required this.maxPerAction, required this.categories, required this.students});
 }
 
 class PasskeyInfo {

@@ -78,23 +78,12 @@ class GpsOnlyCheckinTest extends TestCase
         $this->assertSame('gps_only', $c->primary_method);
     }
 
-    public function test_ordinary_user_goes_to_review_and_a_present_supervisor_can_approve(): void
+    public function test_ordinary_user_is_immediately_approved_without_supervisor(): void
     {
-        $kid = $this->user('طالب', User::ROLE_STUDENT, 0.10);
-        $this->gpsOnly($kid, $this->fajrTs());
-
-        $c = Checkin::where('student_id', $kid->id)->firstOrFail();
-        $this->assertSame(Checkin::STATUS_PENDING_REVIEW, $c->status);
-        $this->assertNull($c->rejection_reason);
-
-        $sup = $this->user('مشرف', User::ROLE_COORDINATOR, 1.0);
-        Checkin::create([
-            'campaign_id' => $this->campaign->id, 'student_id' => $sup->id, 'mosque_id' => $this->mosque->id,
-            'checked_in_mosque_id' => $this->mosque->id, 'fajr_date' => $c->fajr_date,
-            'primary_method' => 'ble_mesh', 'status' => Checkin::STATUS_APPROVED,
-        ]);
-        $this->actingAs($sup, 'sanctum')->postJson('/api/v1/supervisor/co-sign', ['checkin_id' => $c->id])
-            ->assertOk()->assertJsonPath('status', 'approved');
+        $kid = $this->user('طالب');
+        $result = $this->gpsOnly($kid, $this->fajrTs());
+        $this->assertSame('approved', $result['self_checkin']['status']);
+        $this->assertDatabaseHas('checkins', ['student_id' => $kid->id, 'status' => 'approved', 'location_verified' => true]);
     }
 
     public function test_gps_only_still_enforces_the_geofence(): void
@@ -199,6 +188,22 @@ class GpsOnlyCheckinTest extends TestCase
             ],
         ])->assertOk()->assertJsonPath('self_checkin.rejection_reason', 'failed_face_liveness');
         $this->assertDatabaseHas('checkins', ['status' => 'rejected', 'rejection_reason' => 'failed_face_liveness']);
+    }
+
+    public function test_cached_schedule_does_not_make_an_imprecise_modern_fix_eligible(): void
+    {
+        $ms = $this->fajrTs()->getTimestampMs();
+        $student = $this->user('طالب');
+        foreach ([['gps_accuracy_m' => 130], ['gps_accuracy_m' => null], ['gps_accuracy_m' => 12, 'is_mock_location' => null]] as $fix) {
+            $this->postOutbox($student, [
+                'self_checkin' => $fix + [
+                    'primary_method' => 'gps_only', 'gps_lat' => 31.9539, 'gps_lng' => 35.9106,
+                    'gps_utc_ms' => $ms, 'monotonic_utc_ms' => $ms, 'captured_at_utc_ms' => $ms,
+                    'is_mock_location' => false, 'self_face_liveness_score' => 0.95,
+                ],
+            ])->assertOk()->assertJsonPath('self_checkin.rejection_reason', 'location_accuracy_insufficient');
+        }
+        $this->assertDatabaseMissing('checkins', ['student_id' => $student->id, 'status' => 'approved']);
     }
 
     public function test_late_upload_uses_capture_time_and_does_not_duplicate_credit(): void

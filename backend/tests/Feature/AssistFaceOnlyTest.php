@@ -47,9 +47,30 @@ class AssistFaceOnlyTest extends TestCase
         $today = now($this->mosque->timezone)->toDateString();
         $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
 
+        Checkin::firstOrCreate(['student_id' => $actor->id, 'campaign_id' => Campaign::firstOrFail()->id, 'fajr_date' => $today, 'prayer' => 'fajr'], [
+            'mosque_id' => $this->mosque->id, 'checked_in_mosque_id' => $this->mosque->id, 'primary_method' => 'gps_only', 'status' => 'approved', 'location_verified' => true, 'monotonic_utc' => $ts->subMinute()]);
+
         return $this->postOutbox($actor, [
-            'assisted_checkins' => [array_merge(['student_id' => $target->id, 'captured_at_utc_ms' => $ts->getTimestampMs()], $extra)],
+            'assisted_checkins' => [array_merge(['student_id' => $target->id, 'gps_utc_ms' => $ts->getTimestampMs(), 'gps_accuracy_m' => 8, 'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'is_mock_location' => false, 'captured_at_utc_ms' => $ts->getTimestampMs()], $extra)],
         ])->assertOk()->json('assisted_checkins.0');
+    }
+
+    public function test_supervisor_needs_earlier_self_checkin_and_a_fresh_fix_inside_the_mosque(): void
+    {
+        $actor = $this->user('مشرف', User::ROLE_COORDINATOR);
+        $target = $this->user('الطالب');
+        $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, now('Asia/Amman')->toDateString(), 30)['adhan_utc']->addMinutes(5);
+        $face = array_map(fn ($i) => round(sin(($i + 1) * 0.41) / 6.0, 6), range(0, 64));
+        $body = ['student_id' => $target->id, 'as_supervisor' => true, 'gps_utc_ms' => $ts->getTimestampMs(),
+            'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'gps_accuracy_m' => 8, 'is_mock_location' => false,
+            'captured_at_utc_ms' => $ts->getTimestampMs(), 'face_liveness_score' => 0.95, 'face_probe_vector' => $face];
+        $this->postOutbox($actor, ['assisted_checkins' => [$body]])->assertOk()->assertJsonPath('assisted_checkins.0.reason', 'recorder_not_present');
+        foreach ([['gps_lat' => 32.5], ['gps_utc_ms' => $ts->subMinutes(4)->getTimestampMs()], ['is_mock_location' => true]] as $change) {
+            $this->assertSame('recorder_location_invalid', $this->assist($actor, $target, $change + $body)['reason']);
+        }
+        $this->assertDatabaseMissing('checkins', ['student_id' => $target->id]);
+        // A new capture after the recorder's check-in is distinct from the first request.
+        $this->assertSame('approved', $this->assist($actor, $target, ['captured_at_utc_ms' => $ts->addSecond()->getTimestampMs()] + $body)['status']);
     }
 
     public function test_a_friend_cannot_be_checked_in_with_a_pin_or_without_a_face(): void
@@ -59,7 +80,7 @@ class AssistFaceOnlyTest extends TestCase
 
         $this->assertSame('face_required', $this->assist($me, $friend, ['pin' => '1234'])['reason']);
         $this->assertSame('face_required', $this->assist($me, $friend, [])['reason']);
-        $this->assertSame(0, Checkin::count());
+        $this->assertSame(0, Checkin::where('student_id', '!=', $me->id)->count());
     }
 
     public function test_a_friend_without_an_enrolled_face_cannot_be_vouched_for_by_a_regular_user(): void
@@ -69,7 +90,7 @@ class AssistFaceOnlyTest extends TestCase
         $face = array_map(fn ($i) => round(sin(($i + 1) * 0.41) / 6.0, 6), range(0, 63));
 
         $this->assertSame('target_face_not_enrolled', $this->assist($me, $friend, ['face_probe_vector' => $face, 'face_liveness_score' => 0.95])['reason']);
-        $this->assertSame(0, Checkin::count());
+        $this->assertSame(0, Checkin::where('student_id', '!=', $me->id)->count());
     }
 
     public function test_member_codes_are_only_sent_to_supervisors(): void

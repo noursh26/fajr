@@ -225,13 +225,14 @@ export function CreateCampaignDrawer({ token, onClose, onSaved }: { token: strin
     d.setDate(d.getDate() + 40);
     return d.toISOString().slice(0, 10);
   });
+  const [minutes,setMinutes] = useState("45");
   const [activate, setActivate] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function save() {
     setError(null);
     try {
-      await fajrApi.createCampaign(token, { name: name.trim(), starts_at: starts, ends_at: ends, status: activate ? "active" : "draft" });
+      await fajrApi.createCampaign(token, { checkin_window_minutes:Number(minutes), name: name.trim(), starts_at: starts, ends_at: ends, status: activate ? "active" : "draft" });
       toast("success", activate ? `بدأت حملة «${name}» وأُرشفت الحملة السابقة.` : `أُنشئت حملة «${name}» كمسودة.`);
       onSaved();
       onClose();
@@ -249,13 +250,16 @@ export function CreateCampaignDrawer({ token, onClose, onSaved }: { token: strin
       footer={
         <div className="flex items-center justify-between gap-3">
           <span className="text-[11px] font-bold text-[var(--crimson)]">{error}</span>
-          <ActionButton onClick={save} disabled={name.trim().length < 2}>
+          <ActionButton onClick={save} disabled={name.trim().length < 2 || !Number.isInteger(Number(minutes)) || +minutes<15 || +minutes>60}>
             إنشاء الحملة
           </ActionButton>
         </div>
       }
     >
       <div className="space-y-5">
+        <Field label="مدة التسجيل بعد أذان الفجر (15 إلى 60 دقيقة)">
+          <input type="number" dir="ltr" min={15} max={60} required className="fajr-input" value={minutes} onChange={(e)=>setMinutes(e.target.value)}/>
+        </Field>
         <Field label="اسم الحملة">
           <input autoFocus className="fajr-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="فجر الشتاء ١٤٤٨" />
         </Field>

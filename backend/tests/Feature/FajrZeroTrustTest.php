@@ -62,7 +62,7 @@ class FajrZeroTrustTest extends TestCase
             'role' => $role,
             'mosque_id' => $this->mosque->id,
             'pin_hash' => Hash::make('1234'),
-            'age_group' => User::AGE_HIGH,
+            'age_group' => User::AGE_HIGH, 'parental_consent_at' => now(),
             'trust_score' => $trust,
             'is_absolute_trusted' => $absolute,
             'status' => 'active',
@@ -83,7 +83,7 @@ class FajrZeroTrustTest extends TestCase
         return [$user, $device, $seed];
     }
 
-    public function test_zero_trust_mutual_ble_quorum_approves_main_cluster_and_rejects_sybil_island(): void
+    public function test_mutual_ble_quorum_waits_for_late_links_without_punishing_an_isolated_group(): void
     {
         $prayer = app(PrayerTimeService::class);
         $crypto = app(CryptoEnvelopeService::class);
@@ -161,9 +161,19 @@ class FajrZeroTrustTest extends TestCase
             ],
         ])->assertOk();
 
-        // Isolated Sybil island is REJECTED & trust slashed to 0.0!
-        $this->assertEquals('rejected', $resC2->json('self_checkin.status'));
-        $this->assertEquals(0.0, $c2->fresh()->effectiveTrustScore());
+        $this->assertSame(Checkin::STATUS_PROVISIONAL, $resC2->json('self_checkin.status'));
+        $this->assertSame(0, $resC2->json('self_checkin.points_awarded'));
+        $this->assertNull($c2->fresh()->slashed_until);
+        $this->assertEquals($c2->effectiveTrustScore(), $c2->fresh()->effectiveTrustScore());
+
+        // The second room's link arrives after the prayer window has closed.
+        $this->travel(2)->hours();
+        foreach ([[$s1, $uuidC1], [$c1, $uuid1]] as [$observer, $uuid]) {
+            $this->postOutbox($observer, ['ble_sightings' => [
+                ['observed_ephemeral_token' => $uuid, 'rssi' => -72, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
+            ]])->assertOk();
+        }
+        $this->assertDatabaseHas('checkins', ['student_id' => $c2->id, 'status' => 'approved', 'points_awarded' => 15]);
     }
 
     public function test_anti_face_swap_blocks_duplicate_enrollment_and_self_substitution(): void
@@ -172,18 +182,18 @@ class FajrZeroTrustTest extends TestCase
         [$s2] = $this->createUserWithDevice('عمر');
 
         $vecA = [];
-        for ($i = 0; $i < 64; $i++) {
+        for ($i = 0; $i < 192; $i++) {
             $vecA[] = round(sin(($i + 1) * 0.73) / 6.0, 6);
         }
 
         // s1 enrolls face A -> succeeds
         $this->actingAs($s1, 'sanctum')->postJson('/api/v1/auth/biometric/enroll', [
-            'centroid_vector' => $vecA,
+            'pin' => '1234', 'liveness_score' => 0.93, 'centroid_vector' => $vecA,
         ])->assertOk();
 
         // s2 tries to enroll the EXACT same face A -> 409 blocked!
         $this->actingAs($s2, 'sanctum')->postJson('/api/v1/auth/biometric/enroll', [
-            'centroid_vector' => $vecA,
+            'pin' => '1234', 'liveness_score' => 0.93, 'centroid_vector' => $vecA,
         ])->assertStatus(409)->assertJsonPath('code', 'DUPLICATE_FACE_IN_MOSQUE');
 
         // s1 tries to check in s2 using s1's OWN face -> rejected + s1 trust slashed!
@@ -191,11 +201,13 @@ class FajrZeroTrustTest extends TestCase
         $today = now($this->mosque->timezone)->toDateString();
         $validTs = $prayer->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
 
+        Checkin::firstOrCreate(['student_id' => $s1->id, 'campaign_id' => Campaign::firstOrFail()->id, 'fajr_date' => $today, 'prayer' => 'fajr'], [
+            'mosque_id' => $this->mosque->id, 'checked_in_mosque_id' => $this->mosque->id, 'primary_method' => 'gps_only', 'status' => 'approved', 'location_verified' => true, 'monotonic_utc' => $validTs->subMinute()]);
         $res = $this->postOutbox($s1, [
             'assisted_checkins' => [
                 [
                     'student_id' => $s2->id,
-                    'captured_at_utc_ms' => $validTs->getTimestampMs(),
+                    'gps_utc_ms' => $validTs->getTimestampMs(), 'gps_accuracy_m' => 8, 'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'is_mock_location' => false, 'captured_at_utc_ms' => $validTs->getTimestampMs(),
                     'face_probe_vector' => $vecA,
                     'face_liveness_score' => 0.95,
                 ],
@@ -206,7 +218,7 @@ class FajrZeroTrustTest extends TestCase
         $this->assertEquals(0.0, $s1->fresh()->effectiveTrustScore());
     }
 
-    public function test_low_trust_supervisor_requires_present_cosigners_and_high_trust_emits_transparency(): void
+    public function test_supervisor_needs_own_attendance_and_current_position_to_register_a_child(): void
     {
         $prayer = app(PrayerTimeService::class);
         $today = now($this->mosque->timezone)->toDateString();
@@ -221,7 +233,7 @@ class FajrZeroTrustTest extends TestCase
         foreach ([$supLow1, $supLow2] as $presentSup) {
             Checkin::create([
                 'campaign_id' => $this->campaign->id,
-                'student_id' => $presentSup->id,
+                'student_id' => $presentSup->id, 'monotonic_utc' => $validTs->subMinute(), 'prayer' => 'fajr',
                 'mosque_id' => $this->mosque->id,
                 'checked_in_mosque_id' => $this->mosque->id,
                 'fajr_date' => $today,
@@ -233,27 +245,17 @@ class FajrZeroTrustTest extends TestCase
         // Low-trust supervisor 1 records kid -> awaits quorum (0.55 < 1.00)
         $res1 = $this->postOutbox($supLow1, [
             'assisted_checkins' => [
-                // Live face of the child (no enrolled face to compare with, so it waits for co-signers).
-                ['student_id' => $kid->id, 'captured_at_utc_ms' => $validTs->getTimestampMs(), 'as_supervisor' => true,
+                // A present supervisor can assist a student without an enrolled template.
+                ['student_id' => $kid->id, 'gps_utc_ms' => $validTs->getTimestampMs(), 'gps_accuracy_m' => 8, 'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'is_mock_location' => false, 'captured_at_utc_ms' => $validTs->getTimestampMs(), 'as_supervisor' => true,
                     'face_probe_vector' => array_map(fn ($i) => sin($i * 0.37), range(0, 127)), 'face_liveness_score' => 0.95],
             ],
         ])->assertOk();
 
-        $checkinId = $res1->json('assisted_checkins.0.checkin_id');
-        $this->assertEquals('awaiting_quorum', $res1->json('assisted_checkins.0.status'));
-
-        // Absent supervisor tries to co-sign -> 403 FORBIDDEN!
-        $this->actingAs($supAbsent, 'sanctum')->postJson('/api/v1/supervisor/co-sign', [
-            'checkin_id' => $checkinId,
-        ])->assertStatus(403)->assertJsonPath('code', 'SUPERVISOR_NOT_PRESENT_TODAY');
-
-        // Present supervisor 2 co-signs -> 0.55 + 0.50 = 1.05 >= 1.00 -> AUTO APPROVED + Transparency broadcast!
-        $res2 = $this->actingAs($supLow2, 'sanctum')->postJson('/api/v1/supervisor/co-sign', [
-            'checkin_id' => $checkinId,
-        ])->assertOk();
-
-        $this->assertEquals('approved', $res2->json('status'));
-        $this->assertTrue(SupervisorTransparencyEvent::where('checkin_id', $checkinId)->where('action_type', 'quorum_cosign_completed')->exists());
+        $this->assertSame('approved', $res1->json('assisted_checkins.0.status'));
+        $item = ['student_id' => $kid->id, 'captured_at_utc_ms' => $validTs->getTimestampMs(), 'as_supervisor' => true];
+        $this->postOutbox($supAbsent, ['assisted_checkins' => [$item]])->assertOk()->assertJsonPath('assisted_checkins.0.reason', 'recorder_not_present');
+        $this->postOutbox($supLow2, ['assisted_checkins' => [$item]])->assertOk()->assertJsonPath('assisted_checkins.0.reason', 'recorder_location_invalid');
+        $this->assertTrue(SupervisorTransparencyEvent::where('checkin_id', $res1->json('assisted_checkins.0.checkin_id'))->exists());
     }
 
     public function test_super_admin_absolute_trust_override_is_signed_with_mldsa65_pqc_audit_chain(): void
@@ -304,6 +306,6 @@ class FajrZeroTrustTest extends TestCase
         ])->assertOk();
 
         $this->assertEquals('rejected', $res->json('self_checkin.status'));
-        $this->assertEquals('outside_30min_fajr_window', $res->json('self_checkin.rejection_reason'));
+        $this->assertEquals('outside_fajr_window', $res->json('self_checkin.rejection_reason'));
     }
 }

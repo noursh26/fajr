@@ -17,7 +17,7 @@ class AuditChainEntry extends Model
         'action',
         'subject_type',
         'subject_id',
-        'payload_json',
+        'format_version', 'identity_snapshot', 'payload_json',
         'prev_hash_sha3',
         'entry_hash_sha3',
         'pqc_alg',
@@ -29,7 +29,7 @@ class AuditChainEntry extends Model
     protected function casts(): array
     {
         return [
-            'payload_json' => 'array',
+            'format_version' => 'integer', 'identity_snapshot' => 'array', 'payload_json' => 'array',
             'created_at' => 'datetime',
         ];
     }

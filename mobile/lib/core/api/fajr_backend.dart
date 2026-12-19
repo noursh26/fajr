@@ -21,7 +21,8 @@ abstract class FajrBackend {
 
   // Passkeys
   Future<String> passkeyRegistrationChallenge();
-  Future<String> registerPasskey({required String challenge, required String publicKeyB64, required String signatureB64, required String label});
+  Future<String> registerPasskey(
+      {required String challenge, required String publicKeyB64, required String signatureB64, required String label});
   Future<String> passkeyLoginChallenge(String credentialId);
   Future<UserSession> passkeyLogin({required String credentialId, required String challenge, required String signatureB64});
   Future<List<PasskeyInfo>> listPasskeys();
@@ -34,14 +35,10 @@ abstract class FajrBackend {
   Future<PointsSummary> fetchMyPoints();
   Future<List<LeaderEntry>> fetchLeaderboard(String scope);
   Future<void> requestStreakFreeze(String reason);
-  Future<void> enrollFace(FaceCapture face);
+  Future<void> enrollFace(FaceCapture face, {required String pin});
 
   // Supervisors
   Future<SupervisorFeed> fetchSupervisorFeed();
-  Future<void> coSign(int checkinId);
-  Future<void> dispute(int eventId, String reason);
-  Future<PointsRoster> fetchPointsRoster();
-  Future<List<(int, int)>> adjustPoints({required List<int> studentIds, required int points, required String category, required String reason});
 }
 
 /// Canonical messages signed by the passkey (must match PasskeyController.php).

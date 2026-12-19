@@ -1,5 +1,6 @@
 "use client";
 
+import { clearAdminGate } from "@/lib/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -118,6 +119,7 @@ export default function AdminShell() {
   // search results, sensitive data or dialogs from the previous account.
   const [session, setSession] = useState({ key: 0, message: "" });
   const reset = useCallback((message = "") => {
+    clearAdminGate();
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(USER_STORAGE_KEY);
     setSession((prev) => ({ key: prev.key + 1, message }));
@@ -155,6 +157,8 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
   const [auditVerification, setAuditVerification] = useState<{
     valid: boolean;
     checked: number;
+    total: number;
+    complete:boolean;
     reason: string | null;
   } | null>(null);
 
@@ -186,26 +190,8 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
 
 
   useEffect(() => {
-    let active = true;
-    const savedToken = sessionStorage.getItem(TOKEN_STORAGE_KEY);
-    const savedUser = sessionStorage.getItem(USER_STORAGE_KEY);
-    if (savedToken && savedUser) {
-      Promise.resolve().then(() => {
-        if (!active) return;
-        try {
-          const parsed = JSON.parse(savedUser) as AuthUser;
-          if (parsed?.role !== "super_admin") throw new Error("Invalid session");
-          setToken(savedToken);
-          setAuthUser(parsed);
-        } catch {
-          sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-          sessionStorage.removeItem(USER_STORAGE_KEY);
-        }
-      });
-    }
-    return () => {
-      active = false;
-    };
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(USER_STORAGE_KEY);
   }, []);
 
   const pushToast = useToast();
@@ -343,20 +329,19 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
     setUsersRefreshTick((t) => t + 1);
   }, [token, loadAll]);
 
-  async function handleLogin(e: React.FormEvent) {
+  async function handleLogin(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setLoginLoading(true);
     setLoginError(null);
     try {
-      const res = await fajrApi.login(identifier.trim(), password);
+      const data = new FormData(e.currentTarget);
+      const res = await fajrApi.login(identifier.trim(), password, String(data.get("gate") || ""), String(data.get("otp") || ""));
       setPassword("");
       if (res.user.role !== "super_admin") {
         void fajrApi.logout(res.token).catch(() => {});
         setLoginError("هذه اللوحة مخصصة لمدير النظام فقط.");
         return;
       }
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, res.token);
-      sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(res.user));
       setToken(res.token);
       setAuthUser(res.user);
     } catch (err) {
@@ -525,6 +510,11 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                   />
                 </div>
 
+                <details className="text-sm text-[var(--dusk)]">
+                  <summary className="cursor-pointer">التحقّق الإضافي للإدارة</summary>
+                  <input aria-label="مفتاح الإدارة" name="gate" autoComplete="off" type="password" dir="ltr" className="fajr-input mt-3" placeholder="مفتاح الإدارة" />
+                  <input aria-label="رمز المصادقة" name="otp" autoComplete="one-time-code" inputMode="numeric" dir="ltr" className="fajr-input mt-3" placeholder="رمز المصادقة" />
+                </details>
                 {loginError && (
                   <div
                     role="alert"
@@ -614,7 +604,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
     {
       id: "mosques",
       label: "المساجد والمواقيت",
-      eyebrow: "المساجد المشاركة · نافذة 30 دقيقة",
+      eyebrow: "المساجد المشاركة · مواقيت الفجر",
       icon: <Building2 className="h-4 w-4" />,
     },
     {
@@ -705,7 +695,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
             </div>
             <p className="mt-1 text-[11px] text-[var(--muted-dark)]">
               {auditVerification?.valid
-                ? `سليمة 100% (${auditVerification.checked} سجلات موقّعة)`
+                ? `تم فحص ${auditVerification.checked} من ${auditVerification.total} سجلًا`
                 : "جارٍ التحقق الرياضي..."}
             </p>
           </div>
@@ -758,7 +748,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
             <p className="text-xs leading-5 text-[var(--dusk)] sm:text-sm sm:leading-6">
               {overview?.campaign?.name || "حملة رجال الفجر"} ·{" "}
               <strong className="text-[var(--night)]">
-                {overview?.campaign?.checkin_window_minutes || 30} د
+                {overview?.campaign?.checkin_window_minutes || 45} د
               </strong>{" "}
               ·{" "}
               <span dir="ltr" className="font-mono text-xs font-semibold">
@@ -1681,6 +1671,19 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                     </div>
                   </div>
 
+                  <form key={c.checkin_window_minutes} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+                    event.preventDefault();
+                    const minutes = Number(new FormData(event.currentTarget).get("duration"));
+                    if (minutes !== c.checkin_window_minutes) void handleUpdateCampaignField(c.id,{checkin_window_minutes:minutes});
+                  }}>
+                    <label className="flex-1 text-sm font-bold text-[var(--night)]">
+                      مدة التسجيل بعد أذان الفجر بالدقائق
+                      <input name="duration" type="number" dir="ltr" min={15} max={60} step={1} required
+                        defaultValue={c.checkin_window_minutes ?? 45} className="fajr-input mt-2" />
+                    </label>
+                    <button className="rounded-xl bg-[var(--night)] px-4 py-3 text-sm font-bold text-[var(--ivory)]" type="submit">حفظ المدة</button>
+                    <p className="w-full text-xs text-[var(--dusk)]">من 15 إلى 60 دقيقة. تتحدّث المواقيت على أجهزة الطلاب عند المزامنة.</p>
+                  </form>
                   <div className="flex flex-col gap-2.5 pt-1 sm:flex-row sm:flex-wrap">
                     <button
                       type="button"
@@ -1916,7 +1919,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                   </h2>
                   <p className="mt-1 text-xs text-[var(--muted-dark)]">
                     {auditVerification?.valid
-                      ? `تم التحقق رياضياً من جميع الروابط والتواقيع الكمّية بنجاح (${auditVerification.checked} سجلات).`
+                      ? `تم التحقق من محتوى وتوقيع ${auditVerification.checked} من أصل ${auditVerification.total} سجلًا.`
                       : auditVerification?.reason || "فشل التحقق"}
                   </p>
                 </div>
@@ -1928,7 +1931,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                     : "fajr-pill-action"
                 }`}
               >
-                {auditVerification?.valid ? "سلسلة سليمة 100%" : "بحاجة لمراجعة"}
+                {auditVerification?.valid ? (auditVerification.complete ? "اكتمل الفحص" : "فحص جزئي") : "بحاجة لمراجعة"}
               </span>
             </div>
 
@@ -1939,7 +1942,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-xs font-bold text-[var(--dusk)]">#{entry.id}</span>
                     <span className="fajr-pill fajr-pill-present font-mono !py-0.5 !text-[11px]">
-                      {entry.pqc_alg} ✓
+                      {entry.pqc_alg}
                     </span>
                   </div>
                   <div className="break-all font-mono text-xs font-bold text-[var(--night)]" dir="ltr">
@@ -1986,7 +1989,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                       </td>
                       <td>
                         <span className="fajr-pill fajr-pill-present font-mono !text-[11px]">
-                          {entry.pqc_alg} ✓
+                          {entry.pqc_alg}
                         </span>
                       </td>
                       <td className="font-mono text-[11px] text-[var(--dusk)]">

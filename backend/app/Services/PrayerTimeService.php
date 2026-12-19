@@ -51,7 +51,7 @@ class PrayerTimeService
      *   window_closes_utc: CarbonImmutable
      * }
      */
-    public function getFajrWindowForDate(Mosque $mosque, string $localDate, int $windowMinutes = 30): array
+    public function getFajrWindowForDate(Mosque $mosque, string $localDate, int $windowMinutes = 45): array
     {
         return $this->getPrayerWindowForDate($mosque, $localDate, self::FAJR, $windowMinutes);
     }
@@ -60,7 +60,7 @@ class PrayerTimeService
      * Window for any supported prayer: [adhan, adhan + windowMinutes] with the iqamah offset.
      * While the mosque is in test mode, today's window is replaced by the practice window.
      */
-    public function getPrayerWindowForDate(Mosque $mosque, string $localDate, string $prayer = self::FAJR, int $windowMinutes = 30, ?CarbonInterface $capturedAt = null): array
+    public function getPrayerWindowForDate(Mosque $mosque, string $localDate, string $prayer = self::FAJR, int $windowMinutes = 45, ?CarbonInterface $capturedAt = null): array
     {
         $tz = new DateTimeZone($mosque->timezone ?: 'Asia/Amman');
 
@@ -87,7 +87,7 @@ class PrayerTimeService
 
         $libKey = self::LIB_KEYS[$prayer] ?? PrayerTimes::FAJR;
         $hhMm = $times[$libKey] ?? '04:30';
-        $adhanLocal = CarbonImmutable::createFromFormat('Y-m-d H:i', $localDate.' '.$hhMm, $tz)
+        $adhanLocal = CarbonImmutable::createFromFormat('!Y-m-d H:i', $localDate.' '.$hhMm, $tz)
             ->addMinutes((int) $mosque->adhan_offset_min);
 
         $iqamahLocal = $adhanLocal->addMinutes(max(5, (int) $mosque->iqamah_offset_min));
@@ -146,7 +146,7 @@ class PrayerTimeService
      *
      * @return list<array<string, mixed>>
      */
-    public function getScheduleForDays(Mosque $mosque, int $days = 30, int $windowMinutes = 30): array
+    public function getScheduleForDays(Mosque $mosque, int $days = 30, int $windowMinutes = 45): array
     {
         $tz = new DateTimeZone($mosque->timezone ?: 'Asia/Amman');
         $start = CarbonImmutable::now($tz)->startOfDay();
@@ -183,7 +183,7 @@ class PrayerTimeService
      *   window_closes_utc: CarbonImmutable
      * }
      */
-    public function evaluateTimestamp(Mosque $mosque, CarbonInterface $utcTimestamp, int $windowMinutes = 30): array
+    public function evaluateTimestamp(Mosque $mosque, CarbonInterface $utcTimestamp, int $windowMinutes = 45): array
     {
         $tz = new DateTimeZone($mosque->timezone ?: 'Asia/Amman');
         $localDate = CarbonImmutable::instance($utcTimestamp)->setTimezone($tz)->toDateString();

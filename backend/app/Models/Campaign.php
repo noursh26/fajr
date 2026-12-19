@@ -2,11 +2,19 @@
 
 namespace App\Models;
 
+use App\Services\PrayerTimeService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Campaign extends Model
 {
+    protected $attributes = ['checkin_window_minutes' => 45];
+
+    public function covers(string $day): bool
+    {
+        return $this->starts_at->toDateString() <= $day && $this->ends_at->toDateString() >= $day;
+    }
+
     protected $fillable = [
         'name',
         'slug',
@@ -35,9 +43,9 @@ class Campaign extends Model
     /** Prayers tracked by this campaign. Only Fajr is enabled until a campaign opts in to more. */
     public function prayers(): array
     {
-        $list = array_values(array_intersect(\App\Services\PrayerTimeService::PRAYERS, (array) ($this->enabled_prayers ?? [])));
+        $list = array_values(array_intersect(PrayerTimeService::PRAYERS, (array) ($this->enabled_prayers ?? [])));
 
-        return $list ?: [\App\Services\PrayerTimeService::FAJR];
+        return $list ?: [PrayerTimeService::FAJR];
     }
 
     public function checkins(): HasMany

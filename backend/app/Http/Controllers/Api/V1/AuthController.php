@@ -3,12 +3,20 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\BleSighting;
+use App\Models\Checkin;
+use App\Models\CheckinWitness;
 use App\Models\Mosque;
+use App\Models\PointAdjustment;
+use App\Models\StreakFreeze;
+use App\Models\StreakState;
 use App\Models\User;
 use App\Models\UserBiometric;
 use App\Models\UserDevice;
 use App\Models\UserPasskey;
+use App\Services\AdminSecondFactor;
 use App\Services\CryptoEnvelopeService;
+use App\Services\DeviceIdentity;
 use App\Services\PostQuantumAuditService;
 use App\Support\LoginThrottle;
 use App\Support\UsernameGenerator;
@@ -70,6 +78,7 @@ class AuthController extends Controller
      */
     public function register(Request $request): JsonResponse
     {
+        $needsGuardianFace = $request->input('age_group') === User::AGE_CHILD;
         $isMinor = $request->input('age_group') !== User::AGE_ADULT;
 
         $rules = [
@@ -79,6 +88,7 @@ class AuthController extends Controller
             'pin' => ['required', 'digits_between:4,6'],
             'mosque_id' => ['required', 'integer', 'exists:mosques,id'],
             'age_group' => ['required', 'in:child,middle,high,adult'],
+            'guardian_consent' => [$isMinor ? 'required' : 'sometimes', 'accepted'],
             'guardian_name' => [$isMinor ? 'required' : 'nullable', 'string', 'min:3', 'max:120'],
             'guardian_phone' => ['nullable', 'string', 'max:32'],
             'device_uid' => ['required', 'string', 'min:6', 'max:128'],
@@ -90,11 +100,11 @@ class AuthController extends Controller
             'face_embedding.*' => ['numeric'],
             'liveness_score' => ['required', 'numeric', 'min:0.70', 'max:1.0'],
             'biometric_consent' => ['required', 'accepted'],
-            'model_version' => ['nullable', 'string', 'max:48'],
+            'model_version' => ['nullable', 'in:sface_2021dec_int8_flip,mlkit_geometry_v1,edgeface_xxs_v1,edgeface_xxs_192'],
             // Mandatory Guardian Live Face for Minors (< 18)
-            'guardian_face_embedding' => [$isMinor ? 'required' : 'nullable', 'array', 'min:64', 'max:512'],
+            'guardian_face_embedding' => [$needsGuardianFace ? 'required' : 'prohibited', 'array', 'min:64', 'max:512'],
             'guardian_face_embedding.*' => ['numeric'],
-            'guardian_liveness_score' => [$isMinor ? 'required' : 'nullable', 'numeric', 'min:0.70', 'max:1.0'],
+            'guardian_liveness_score' => [$needsGuardianFace ? 'required' : 'prohibited', 'numeric', 'min:0.70', 'max:1.0'],
         ];
 
         $validated = $request->validate($rules, [
@@ -103,7 +113,7 @@ class AuthController extends Controller
             'liveness_score.min' => 'فشل التحقق من حيوية الوجه — يرجى التصوير المباشر بوجه حقيقي.',
             'biometric_consent.accepted' => 'يلزم الموافقة على حفظ البصمة الرياضية المشفّرة للوجه كمعرّف فريد للحساب.',
             'guardian_name.required' => 'يلزم إدخال اسم ولي الأمر لتوثيق حساب القاصر.',
-            'guardian_face_embedding.required' => 'يلزم التحقق الحي من وجه ولي الأمر لإنشاء حساب لقاصر ومنع الحسابات العشوائية.',
+            'guardian_face_embedding.required' => 'يلزم التحقق من وجه ولي الأمر عند عمر 10 سنوات أو أقل.',
             'guardian_liveness_score.required' => 'يلزم اجتياز فحص حيوية وجه ولي الأمر أمام الكاميرا.',
             'guardian_liveness_score.min' => 'فشل فحص حيوية وجه ولي الأمر — يرجى تصوير ولي الأمر مباشرةً أمام الكاميرا.',
         ]);
@@ -122,7 +132,7 @@ class AuthController extends Controller
         }
 
         $vector = array_map('floatval', $validated['face_embedding']);
-        if (! $this->crypto->isValidFaceVector($vector)) {
+        if (count($vector) !== (($validated['model_version'] ?? '') === 'sface_2021dec_int8_flip' ? 128 : 192) || ! $this->crypto->isValidFaceVector($vector)) {
             return response()->json([
                 'message' => 'بيانات بصمة الوجه غير صالحة، يرجى إعادة المحاولة في إضاءة واضحة.',
                 'code' => 'INVALID_FACE_EMBEDDING',
@@ -131,8 +141,9 @@ class AuthController extends Controller
 
         $guardianVector = null;
         $guardianValidation = null;
-        if ($isMinor) {
+        if ($needsGuardianFace) {
             $guardianVector = array_map('floatval', $validated['guardian_face_embedding']);
+            abort_unless(count($guardianVector) === count($vector), 422);
             $guardianValidation = $this->crypto->validateGuardianFaceForMinor($vector, $guardianVector, $validated['model_version'] ?? null);
 
             if (! $guardianValidation['valid']) {
@@ -230,7 +241,7 @@ class AuthController extends Controller
                 'trust_score' => 0.1000, // Strict Zero-Trust initial score
                 'is_absolute_trusted' => false,
                 'guardian_phone' => $validated['guardian_phone'] ?? null,
-                'parental_consent_at' => now()->utc(),
+                'parental_consent_at' => $isMinor ? now()->utc() : null,
                 'status' => 'active',
             ]);
 
@@ -245,31 +256,19 @@ class AuthController extends Controller
                 'guardian_encrypted_centroid_aes256gcm' => ($isMinor && $guardianVector !== null)
                     ? $this->crypto->encryptVector($guardianVector)
                     : null,
-                'guardian_liveness_score' => $isMinor ? (float) $validated['guardian_liveness_score'] : null,
-                'guardian_verified_at' => $isMinor ? now()->utc() : null,
+                'guardian_liveness_score' => $guardianVector !== null ? (float) $validated['guardian_liveness_score'] : null,
+                'guardian_verified_at' => $guardianVector !== null ? now()->utc() : null,
                 'enrolled_at' => now()->utc(),
-                'expires_at' => now()->utc()->addYears(10),
+                'expires_at' => now()->utc()->addYear(),
             ]);
 
-            UserDevice::updateOrCreate(
-                ['device_uid' => $validated['device_uid']],
-                [
-                    'user_id' => $created->id,
-                    'platform' => $validated['platform'] ?? 'android',
-                    'sig_alg' => $validated['sig_alg'] ?? 'ed25519',
-                    'public_key_ed25519' => $validated['public_key_ed25519'],
-                    'public_key_mldsa44' => $validated['public_key_mldsa44'] ?? null,
-                    'ble_ephemeral_seed_encrypted' => $this->crypto->encryptSeed($bleSeedHex),
-                    'last_synced_at' => now()->utc(),
-                    'is_active' => true,
-                ]
-            );
+            app(DeviceIdentity::class)->bind($created, $validated, $bleSeedHex);
 
             return $created;
         });
 
         $this->audit->record(
-            action: $isMinor ? 'minor_registered_with_guardian_face' : 'user_self_registered_unique_face',
+            action: $needsGuardianFace ? 'minor_registered_with_guardian_face' : 'user_self_registered_unique_face',
             payload: [
                 'user_id' => $user->id,
                 'biometric_uid' => $biometricUid,
@@ -277,7 +276,7 @@ class AuthController extends Controller
                 'mosque_id' => $mosque->id,
                 'age_group' => $user->age_group,
                 'liveness_score' => (float) $validated['liveness_score'],
-                'guardian_verified' => $isMinor,
+                'guardian_verified' => $needsGuardianFace,
                 'guardian_adult_user_id' => $guardianValidation['matched_adult_user_id'] ?? null,
             ],
             actorId: $user->id,
@@ -287,7 +286,7 @@ class AuthController extends Controller
             ipAddress: $request->ip(),
         );
 
-        $token = $user->createToken($validated['device_uid'])->plainTextToken;
+        $token = $user->createToken($validated['device_uid'], ['*'], now()->addDays(90))->plainTextToken;
 
         return response()->json([
             'token' => $token,
@@ -295,7 +294,7 @@ class AuthController extends Controller
             'ble_ephemeral_seed' => $bleSeedHex,
             'mosque_name' => $mosque->name,
             'biometric_uid' => $biometricUid,
-            'guardian_verified' => $isMinor,
+            'guardian_verified' => $needsGuardianFace,
             'user' => [
                 'id' => $user->id,
                 'name' => $user->name,
@@ -328,7 +327,7 @@ class AuthController extends Controller
             'sig_alg' => ['nullable', 'in:ed25519,ed25519+ml-dsa-44'],
             'public_key_ed25519' => ['required', 'string', 'min:32'],
             'public_key_mldsa44' => ['nullable', 'string'],
-            'model_version' => ['nullable', 'string', 'max:48'],
+            'model_version' => ['nullable', 'in:sface_2021dec_int8_flip,mlkit_geometry_v1,edgeface_xxs_v1,edgeface_xxs_192'],
         ]);
 
         $probe = array_map('floatval', $validated['face_embedding']);
@@ -366,21 +365,9 @@ class AuthController extends Controller
         LoginThrottle::clear($user->id);
 
         $bleSeedHex = $this->crypto->generateDeviceBleSeed();
-        UserDevice::updateOrCreate(
-            ['device_uid' => $validated['device_uid']],
-            [
-                'user_id' => $user->id,
-                'platform' => $validated['platform'] ?? 'android',
-                'sig_alg' => $validated['sig_alg'] ?? 'ed25519',
-                'public_key_ed25519' => $validated['public_key_ed25519'],
-                'public_key_mldsa44' => $validated['public_key_mldsa44'] ?? null,
-                'ble_ephemeral_seed_encrypted' => $this->crypto->encryptSeed($bleSeedHex),
-                'last_synced_at' => now()->utc(),
-                'is_active' => true,
-            ]
-        );
+        $bleSeedHex = app(DeviceIdentity::class)->bind($user, $validated, $bleSeedHex);
 
-        $token = $user->createToken($validated['device_uid'])->plainTextToken;
+        $token = $user->createToken($validated['device_uid'], ['*'], now()->addDays(90))->plainTextToken;
 
         return response()->json([
             'token' => $token,
@@ -397,7 +384,7 @@ class AuthController extends Controller
                 'mosque_id' => $user->mosque_id,
                 'age_group' => $user->age_group,
                 'trust_score' => $user->effectiveTrustScore(),
-                'is_absolute_trusted' => $user->is_absolute_trusted,
+                'is_absolute_trusted' => $user->hasAbsoluteTrust(),
                 'biometric_uid' => $lookup['biometric_uid'],
             ],
         ]);
@@ -418,7 +405,7 @@ class AuthController extends Controller
             'face_embedding' => ['required', 'array', 'min:64', 'max:512'],
             'face_embedding.*' => ['numeric'],
             'liveness_score' => ['required', 'numeric', 'min:0.70', 'max:1.0'],
-            'model_version' => ['nullable', 'string', 'max:48'],
+            'model_version' => ['nullable', 'in:sface_2021dec_int8_flip,mlkit_geometry_v1,edgeface_xxs_v1,edgeface_xxs_192'],
         ]);
 
         $probe = array_map('floatval', $validated['face_embedding']);
@@ -428,6 +415,7 @@ class AuthController extends Controller
 
         // Scope to actor's mosque unless Super Admin
         $mosqueScope = $actor->role === User::ROLE_SUPER_ADMIN ? null : $actor->mosque_id;
+        abort_if($actor->role !== User::ROLE_SUPER_ADMIN && ! $mosqueScope, 403);
         $lookup = $this->crypto->identifyUserByFace($probe, null, $mosqueScope, $validated['model_version'] ?? null);
 
         if (! $lookup['matched'] || $lookup['user'] === null) {
@@ -530,30 +518,23 @@ class AuthController extends Controller
             return $invalid();
         }
 
+        if ($user->role === User::ROLE_SUPER_ADMIN && ! app(AdminSecondFactor::class)->accept($user, (string) $request->input('otp', ''))) {
+            LoginThrottle::fail($user->id);
+
+            return $invalid();
+        }
         LoginThrottle::clear($user->id);
 
         $bleSeedHex = null;
         if (! empty($validated['device_uid']) && ! empty($validated['public_key_ed25519'])) {
             $bleSeedHex = $this->crypto->generateDeviceBleSeed();
-            UserDevice::updateOrCreate(
-                ['device_uid' => $validated['device_uid']],
-                [
-                    'user_id' => $user->id,
-                    'platform' => $validated['platform'] ?? 'android',
-                    'sig_alg' => $validated['sig_alg'] ?? 'ed25519',
-                    'public_key_ed25519' => $validated['public_key_ed25519'],
-                    'public_key_mldsa44' => $validated['public_key_mldsa44'] ?? null,
-                    'ble_ephemeral_seed_encrypted' => $this->crypto->encryptSeed($bleSeedHex),
-                    'last_synced_at' => now()->utc(),
-                    'is_active' => true,
-                ]
-            );
+            $bleSeedHex = app(DeviceIdentity::class)->bind($user, $validated, $bleSeedHex);
         }
 
         // Console sessions are short-lived; phones keep long-lived tokens because they work offline.
         $token = $user->role === User::ROLE_SUPER_ADMIN
             ? $user->createToken('admin-web', ['*'], now()->addHours(12))->plainTextToken
-            : $user->createToken($validated['device_uid'] ?? 'mobile')->plainTextToken;
+            : $user->createToken($validated['device_uid'] ?? 'mobile', ['*'], now()->addDays(90))->plainTextToken;
 
         return response()->json([
             'token' => $token,
@@ -568,7 +549,7 @@ class AuthController extends Controller
                 'mosque_id' => $user->mosque_id,
                 'age_group' => $user->age_group,
                 'trust_score' => $user->effectiveTrustScore(),
-                'is_absolute_trusted' => $user->is_absolute_trusted,
+                'is_absolute_trusted' => $user->hasAbsoluteTrust(),
             ],
         ]);
     }
@@ -584,9 +565,10 @@ class AuthController extends Controller
 
         $validated = $request->validate([
             'target_user_id' => ['nullable', 'integer', 'exists:users,id'],
+            'pin' => ['required', 'string'], 'liveness_score' => ['required', 'numeric', 'between:0.70,1'],
             'centroid_vector' => ['required', 'array', 'min:64', 'max:512'],
             'centroid_vector.*' => ['numeric'],
-            'model_version' => ['nullable', 'string', 'max:48'],
+            'model_version' => ['nullable', 'in:sface_2021dec_int8_flip,mlkit_geometry_v1,edgeface_xxs_v1,edgeface_xxs_192'],
             'enrolled_samples' => ['nullable', 'integer', 'min:1', 'max:10'],
             'parental_consent' => ['nullable', 'boolean'],
         ]);
@@ -595,27 +577,21 @@ class AuthController extends Controller
             ? User::findOrFail($validated['target_user_id'])
             : $actor;
 
-        if ($target->id !== $actor->id) {
-            // Re-enrolling someone else's face is an account-takeover primitive: a coordinator may
-            // only do it for students of their own mosque, never for staff or other mosques.
-            $allowed = $actor->role === User::ROLE_SUPER_ADMIN
-                || ($actor->role === User::ROLE_COORDINATOR
-                    && $target->role === User::ROLE_STUDENT
-                    && $target->mosque_id !== null
-                    && $target->mosque_id === $actor->mosque_id);
-            if (! $allowed) {
-                return response()->json(['message' => 'غير مصرح بتسجيل بصمة لمستخدم آخر.'], 403);
-            }
+        abort_if($target->id !== $actor->id, 403);
+        abort_if(LoginThrottle::isLocked($actor->id), 429);
+        if (! $actor->pin_hash || ! Hash::check($validated['pin'], $actor->pin_hash)) {
+            LoginThrottle::fail($actor->id);
+            abort(403, 'الرمز السري غير صحيح.');
         }
-
-        if ($target->age_group === User::AGE_CHILD && empty($validated['parental_consent']) && $target->parental_consent_at === null) {
+        LoginThrottle::clear($actor->id);
+        if ($target->age_group !== User::AGE_ADULT && $target->parental_consent_at === null) {
             return response()->json([
                 'message' => 'يلزم توثيق موافقة ولي الأمر لتسجيل البصمة الرياضية المشفّرة للطفل.',
             ], 422);
         }
 
         $vector = array_map('floatval', $validated['centroid_vector']);
-        if (! $this->crypto->isValidFaceVector($vector)) {
+        if (count($vector) !== (($validated['model_version'] ?? '') === 'sface_2021dec_int8_flip' ? 128 : 192) || ! $this->crypto->isValidFaceVector($vector)) {
             return response()->json(['message' => 'بيانات بصمة الوجه غير صالحة.'], 422);
         }
 
@@ -660,7 +636,7 @@ class AuthController extends Controller
                 'model_version' => $validated['model_version'] ?? 'edgeface_xxs_v1',
                 'enrolled_samples' => $validated['enrolled_samples'] ?? 3,
                 'enrolled_at' => now()->utc(),
-                'expires_at' => now()->utc()->addYears(10),
+                'expires_at' => now()->utc()->addYear(),
             ]
         );
 
@@ -680,29 +656,41 @@ class AuthController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $this->audit->record(
-            action: 'account_deleted_by_user',
-            payload: ['user_id' => $user->id, 'mosque_id' => $user->mosque_id],
-            actorId: $user->id,
-            mosqueId: $user->mosque_id,
-            subjectType: 'user',
-            subjectId: $user->id,
-            ipAddress: $request->ip(),
-        );
+        return DB::transaction(function () use ($user, $request) {
+            $user = User::lockForUpdate()->findOrFail($user->id);
+            CheckinWitness::where('witness_user_id', $user->id)
+                ->orWhereIn('checkin_id', Checkin::where('student_id', $user->id)->select('id'))->delete();
+            BleSighting::where('observer_user_id', $user->id)->orWhere('resolved_observed_user_id', $user->id)->delete();
+            StreakFreeze::where('student_id', $user->id)->delete();
+            StreakState::where('student_id', $user->id)->delete();
+            PointAdjustment::where('student_id', $user->id)->delete();
+            Checkin::where('student_id', $user->id)->delete();
+            DB::table('operation_receipts')->where('actor_id', $user->id)->delete();
+            $this->audit->record(
+                action: 'account_deleted_by_user',
+                payload: ['user_id' => $user->id, 'mosque_id' => $user->mosque_id],
+                actorId: $user->id,
+                mosqueId: $user->mosque_id,
+                subjectType: 'user',
+                subjectId: $user->id,
+                ipAddress: $request->ip(),
+            );
 
-        $user->biometric()?->delete();
-        $user->devices()->delete();
-        UserPasskey::query()->where('user_id', $user->id)->delete();
-        $user->tokens()->delete();
-        $user->update([
-            'name' => 'حساب محذوف #'.$user->id,
-            'username' => null,
-            'email' => null,
-            'guardian_phone' => null,
-            'pin_hash' => null,
-            'status' => 'suspended',
-        ]);
+            $user->biometric()?->delete();
+            $user->devices()->delete();
+            UserPasskey::query()->where('user_id', $user->id)->delete();
+            $user->tokens()->delete();
+            $user->forceFill([
+                'short_code' => null, 'password' => null, 'parental_consent_at' => null, 'account_deleted_at' => now(), 'mosque_id' => null,
+                'name' => 'حساب محذوف #'.$user->id,
+                'username' => null,
+                'email' => null,
+                'guardian_phone' => null,
+                'pin_hash' => null,
+                'status' => 'suspended',
+            ])->save();
 
-        return response()->json(['deleted' => true, 'message' => 'تم حذف الحساب وكافة البيانات البيومترية نهائياً.']);
+            return response()->json(['deleted' => true, 'message' => 'تم حذف الحساب وكافة البيانات البيومترية نهائياً.']);
+        });
     }
 }

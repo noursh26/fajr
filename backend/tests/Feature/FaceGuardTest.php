@@ -70,9 +70,12 @@ class FaceGuardTest extends TestCase
         $today = now($this->mosque->timezone)->toDateString();
         $ts = app(PrayerTimeService::class)->getFajrWindowForDate($this->mosque, $today, 30)['adhan_utc']->addMinutes(5);
 
+        Checkin::firstOrCreate(['student_id' => $actor->id, 'campaign_id' => Campaign::firstOrFail()->id, 'fajr_date' => $today, 'prayer' => 'fajr'], [
+            'mosque_id' => $this->mosque->id, 'checked_in_mosque_id' => $this->mosque->id, 'primary_method' => 'gps_only', 'status' => 'approved', 'location_verified' => true, 'monotonic_utc' => $ts->subMinute()]);
+
         return $this->postOutbox($actor, [
             'assisted_checkins' => [[
-                'student_id' => $target->id, 'captured_at_utc_ms' => $ts->getTimestampMs(),
+                'student_id' => $target->id, 'gps_utc_ms' => $ts->getTimestampMs(), 'gps_accuracy_m' => 8, 'gps_lat' => 31.9539, 'gps_lng' => 35.9106, 'is_mock_location' => false, 'captured_at_utc_ms' => $ts->getTimestampMs(),
                 'face_probe_vector' => $probe, 'face_liveness_score' => 0.95,
             ]],
         ])->assertOk()->json('assisted_checkins.0');
@@ -87,13 +90,13 @@ class FaceGuardTest extends TestCase
         $guard = $this->actingAs($me, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertOk()->json('face_guard');
 
         $this->assertSame('fg1', $guard['version']);
-        $this->assertCount(2, $guard['templates'], 'only members with an enrolled face');
-        $tpl = collect($guard['templates'])->firstWhere('id', $friend->id)['t'];
+        $this->assertCount(1, $guard['templates'], 'only the signed-in user');
+        $tpl = collect($guard['templates'])->firstWhere('id', $me->id)['t'];
         $crypto = app(CryptoEnvelopeService::class);
-        $this->assertLessThan(0.5, abs($crypto->cosineSimilarity($tpl, $this->face(1))), 'the raw template is never sent');
+        $this->assertLessThan(0.5, abs($crypto->cosineSimilarity($tpl, $this->face(3))), 'the raw template is never sent');
 
         // Same similarity as the raw vectors once the probe gets the same keyed transform.
-        $probe = app(FaceGuardService::class)->transform(base64_decode($guard['key']), $this->face(1));
+        $probe = app(FaceGuardService::class)->transform(base64_decode($guard['key']), $this->face(3));
         $this->assertEqualsWithDelta(1.0, $crypto->cosineSimilarity($probe, $tpl), 1e-5);
         $this->assertGreaterThan(now()->getTimestampMs(), $guard['valid_until_utc_ms']);
     }
@@ -104,7 +107,7 @@ class FaceGuardTest extends TestCase
         $friend = $this->user('صديقي', $this->face(1));
 
         $this->assertSame('peer_face_mismatch', $this->assist($me, $friend, $this->face(9))['reason']);
-        $this->assertSame(0, Checkin::count());
+        $this->assertSame(0, Checkin::where('student_id', '!=', $me->id)->count());
 
         $ok = $this->assist($me, $friend, $this->face(1));
         $this->assertArrayNotHasKey('reason', $ok);
@@ -120,6 +123,6 @@ class FaceGuardTest extends TestCase
         $this->user('شبيهه', $b);
 
         $this->assertSame('peer_face_ambiguous', $this->assist($me, $friend, $a)['reason']);
-        $this->assertSame(0, Checkin::count());
+        $this->assertSame(0, Checkin::where('student_id', '!=', $me->id)->count());
     }
 }

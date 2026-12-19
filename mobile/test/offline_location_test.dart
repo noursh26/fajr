@@ -17,7 +17,12 @@ const mosque = {'id': 1, 'latitude': 31.9539, 'longitude': 35.9106, 'geofence_ra
 const peer = CapturedBleSighting(ephemeralUuid: 'fa1a', rssi: -50, timeSlot: 1, observedAtUtcMs: 1);
 
 DoorGpsLock fix(int now, {double latitude = 31.9539, double accuracy = 8, int age = 0, bool mock = false}) => DoorGpsLock(
-    latitude: latitude, longitude: 35.9106, gpsSatelliteUtcMs: now - age, monotonicUtcMs: now, accuracyM: accuracy, isMockLocation: mock);
+    latitude: latitude,
+    longitude: 35.9106,
+    gpsSatelliteUtcMs: now - age,
+    monotonicUtcMs: now,
+    accuracyM: accuracy,
+    isMockLocation: mock);
 
 class _Clock extends OfflineClockService {
   int now = DateTime.now().millisecondsSinceEpoch;
@@ -118,7 +123,7 @@ void main() {
       await open(tester);
       if (method == 'peer_qr') {
         await tap(tester, 'رمز QR');
-        await tap(tester, 'محاكاة مسح الرمز');
+        expect(find.text('محاكاة مسح الرمز'), findsNothing);
       } else {
         await tap(tester, 'تحقق الآن');
       }
@@ -131,11 +136,34 @@ void main() {
       await tap(tester, 'أعد المحاولة');
       await tap(tester, 'تأكيد بالوجه');
       expect(find.text('حُفظ حضورك على الهاتف'), findsOneWidget);
-      expect(outbox.saved.single['self_checkin']['primary_method'], radio.nearby ? 'ble_mesh' : 'gps_only');
+      expect(outbox.saved.single['self_checkin']['primary_method'], 'gps_only');
       expect(clock.reads, 2);
       await unmount(tester);
     });
   }
+
+  testWidgets('QR is offered after GPS and nearby detection fail, then checks the position again', (tester) async {
+    clock.location = null;
+    await open(tester);
+    await tap(tester, 'رمز QR');
+    expect(find.text('محاكاة مسح الرمز'), findsOneWidget);
+    expect(clock.reads, 1);
+    clock.location = fix(clock.now, latitude: 33.5);
+    await tap(tester, 'محاكاة مسح الرمز');
+    expect(find.text(CheckinFailure.outside.message), findsOneWidget);
+    expect(outbox.saved, isEmpty);
+    expect(clock.reads, 2);
+    await unmount(tester);
+  });
+
+  testWidgets('the main action falls back to QR automatically when no GPS fix or peer is available', (tester) async {
+    clock.location = null;
+    await open(tester);
+    await tap(tester, 'تحقق الآن');
+    expect(find.text('محاكاة مسح الرمز'), findsOneWidget);
+    expect(outbox.saved, isEmpty);
+    await unmount(tester);
+  });
 
   testWidgets('cancelling while locating ignores a late result', (tester) async {
     clock.pending = Completer();
@@ -170,7 +198,8 @@ void main() {
 
   test('a prior-day sync cannot erase a newer receipt for the same account', () async {
     final today = DateTime.fromMillisecondsSinceEpoch(clock.now, isUtc: true).toIso8601String().substring(0, 10);
-    await DeviceCheckinEngine.persistSyncedSelfOutcome(userId: 7, outcome: SyncedSelfCheckinOutcome(fajrDate: today, status: 'approved'));
+    await DeviceCheckinEngine.persistSyncedSelfOutcome(
+        userId: 7, outcome: SyncedSelfCheckinOutcome(fajrDate: today, status: 'approved'));
     await DeviceCheckinEngine.persistSyncedSelfOutcome(
         userId: 7, outcome: const SyncedSelfCheckinOutcome(fajrDate: '2000-01-01', status: 'rejected'));
     expect((await engine.todayCheckinState(7)).status, TodayCheckinStatus.approved);
@@ -180,11 +209,11 @@ void main() {
     final fence = MosqueFence.parse(mosque, 1)!;
     double north(double meters) => 31.9539 + (meters / 6371000) * 180 / math.pi;
     expect(fence.limitM, 130);
-    expect(MosqueFence.parse({...mosque, 'geofence_radius_m': 40}, 1)!.limitM, 120);
+    expect(MosqueFence.parse({...mosque, 'geofence_radius_m': 40}, 1)!.limitM, 70);
     expect(MosqueFence.parse(mosque, 2), isNull);
     expect(MosqueFence.parse({...mosque, 'latitude': double.nan}, 1), isNull);
-    fence.check(fix(clock.now, latitude: north(130)), clock.now, window);
-    expect(() => fence.check(fix(clock.now, latitude: north(130.01)), clock.now, window), throwsA(CheckinFailure.outside));
+    fence.check(fix(clock.now, latitude: north(108)), clock.now, window);
+    expect(() => fence.check(fix(clock.now, latitude: north(108.01)), clock.now, window), throwsA(CheckinFailure.outside));
   });
 
   test('mock, inaccurate, stale, invalid, missing, denied, and unconfigured fixes fail locally', () async {
@@ -206,6 +235,20 @@ void main() {
     clock.location = fix(clock.now);
     await expectLater(start(), throwsA(CheckinFailure.missingMosque));
     expect(outbox.saved, isEmpty);
+  });
+
+  test('practice receipts never close the live check-in on the same day', () async {
+    final today = DateTime.fromMillisecondsSinceEpoch(clock.now, isUtc: true).toIso8601String().substring(0, 10);
+    const store = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+    await store.write(
+        key: 'fajr_schedule_json',
+        value: '[{"campaign_id":4,"fajr_date":"$today","adhan_utc_ms":1,"iqamah_utc_ms":2,"window_closes_utc_ms":3}]');
+    await DeviceCheckinEngine.persistSyncedSelfOutcome(
+        userId: 7, outcome: SyncedSelfCheckinOutcome(fajrDate: today, status: 'approved', isTest: true, campaignId: 4));
+    expect((await engine.todayCheckinState(7)).status, TodayCheckinStatus.none);
+    await DeviceCheckinEngine.persistSyncedSelfOutcome(
+        userId: 7, outcome: SyncedSelfCheckinOutcome(fajrDate: today, status: 'approved', campaignId: 4));
+    expect((await engine.todayCheckinState(7)).status, TodayCheckinStatus.approved);
   });
 
   test('a valid location cannot be used after it expires or the window closes', () async {

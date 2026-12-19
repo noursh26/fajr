@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\OfflineSyncController;
 use App\Http\Controllers\Api\V1\PasskeyController;
 use App\Http\Controllers\Api\V1\PointsController;
 use App\Http\Controllers\Api\V1\SupervisorController;
+use App\Http\Middleware\SerializeDecisions;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
@@ -41,28 +42,24 @@ Route::prefix('v1')->group(function () {
         Route::post('/auth/passkeys', [PasskeyController::class, 'register']);
         Route::delete('/auth/passkeys/{passkey}', [PasskeyController::class, 'destroy']);
 
-        // Points: student summary + supervisor quick awards
+        // Personal points summary
         Route::get('/points/me', [PointsController::class, 'mySummary']);
-        Route::get('/supervisor/points/roster', [PointsController::class, 'supervisorRoster']);
-        Route::post('/supervisor/points/adjust', [PointsController::class, 'supervisorAdjust'])->middleware('throttle:60,1');
 
         // Offline-First Student & Peer Sync
         Route::get('/bootstrap/offline-pack', [OfflineSyncController::class, 'bootstrapOfflinePack']);
         Route::post('/sync/outbox', [OfflineSyncController::class, 'syncOutbox'])->middleware('app.check.risk');
         Route::get('/checkins/today-status', [OfflineSyncController::class, 'todayStatus']);
-        Route::post('/streaks/freeze-request', [OfflineSyncController::class, 'requestStreakFreeze']);
+        Route::post('/streaks/freeze-request', [OfflineSyncController::class, 'requestStreakFreeze'])->middleware(SerializeDecisions::class);
 
         // Leaderboards (mosque | global | mosques)
         Route::get('/leaderboards/{scope}', [LeaderboardController::class, 'index']);
 
-        // Supervisor Transparency & Co-Signing Quorum
+        // Read-only supervisor transparency feed
         Route::get('/supervisor/transparency-feed', [SupervisorController::class, 'transparencyFeed']);
-        Route::post('/supervisor/co-sign', [SupervisorController::class, 'coSign']);
-        Route::post('/supervisor/dispute', [SupervisorController::class, 'dispute']);
     });
 
     // Hidden Super Admin Console API (Stealth Gate runs BEFORE auth:sanctum -> silent 404 without secret gate key!)
-    Route::prefix('admin')->middleware(['admin.gate', 'auth:sanctum', 'active'])->group(function () {
+    Route::prefix('admin')->middleware(['admin.gate', 'auth:sanctum', 'active', SerializeDecisions::class])->group(function () {
         Route::get('/overview', [AdminDashboardController::class, 'overview']);
         Route::get('/mosques', [AdminDashboardController::class, 'listMosques']);
         Route::post('/mosques', [AdminDashboardController::class, 'storeMosque']);

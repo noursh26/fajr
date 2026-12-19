@@ -222,12 +222,13 @@ class AdminManageController extends Controller
             SupervisorTransparencyEvent::query()->whereIn('checkin_id', $tests->pluck('id'))->delete();
             Checkin::query()->whereIn('id', $tests->pluck('id'))->delete();
             // Sightings and quorum runs of a practice day only exist because of the practice.
+            BleSighting::where('mosque_id', $mosque->id)->where('is_test', true)->delete();
             $realDates = Checkin::query()->where('checked_in_mosque_id', $mosque->id)->where('is_test', false)
                 ->whereIn('fajr_date', $dates)->pluck('fajr_date')
                 ->map(fn ($d) => CarbonImmutable::parse($d)->toDateString())->unique();
             $practiceOnly = $dates->diff($realDates)->values();
             if ($practiceOnly->isNotEmpty()) {
-                BleSighting::query()->where('mosque_id', $mosque->id)->whereIn('fajr_date', $practiceOnly)->delete();
+                BleSighting::query()->where('mosque_id', $mosque->id)->whereNull('campaign_id')->whereIn('fajr_date', $practiceOnly)->delete();
                 MosqueQuorumRun::query()->where('mosque_id', $mosque->id)->whereIn('fajr_date', $practiceOnly)->delete();
             }
         });
@@ -239,7 +240,7 @@ class AdminManageController extends Controller
     private function mosquePayload(Mosque $m): array
     {
         $today = CarbonImmutable::now($m->timezone ?: 'Asia/Amman')->toDateString();
-        $window = $this->prayerTimes->getFajrWindowForDate($m, $today, 30);
+        $window = $this->prayerTimes->getFajrWindowForDate($m, $today, $this->activeCampaign()?->checkin_window_minutes ?? 45);
 
         return array_merge($m->toArray(), [
             'today_fajr_window' => [
@@ -304,6 +305,8 @@ class AdminManageController extends Controller
             'pin.digits_between' => 'الرمز السري من 4 إلى 6 أرقام.',
         ]);
 
+        abort_if($user->account_deleted_at !== null, 422, 'حساب محذوف.');
+        abort_if($user->role === User::ROLE_SUPER_ADMIN && (isset($validated['password']) || isset($validated['pin'])), 422, 'استخدم صفحة تغيير كلمة المرور.');
         if ($isSelf && (isset($validated['role']) || (($validated['status'] ?? 'active') !== 'active'))) {
             return response()->json(['message' => 'لا يمكنك تغيير دورك أو تعطيل حسابك بنفسك.'], 422);
         }
@@ -330,7 +333,7 @@ class AdminManageController extends Controller
         $user->save();
 
         // A suspended account, or one whose secret was reset, must sign in again everywhere.
-        if (($validated['status'] ?? null) === 'suspended' || (! $isSelf && (! empty($validated['pin']) || ! empty($validated['password'])))) {
+        if ($user->wasChanged(['role', 'mosque_id']) || ($validated['status'] ?? null) === 'suspended' || (! $isSelf && (! empty($validated['pin']) || ! empty($validated['password'])))) {
             $user->tokens()->delete();
         }
         if (array_key_exists('mosque_id', $validated) && $oldMosque !== $user->mosque_id) {
@@ -485,6 +488,9 @@ class AdminManageController extends Controller
         $campaign = $this->activeCampaign();
         abort_unless($campaign, 422, 'لا توجد حملة نشطة.');
         $student = User::findOrFail($validated['student_id']);
+        abort_unless($student->status === 'active' && $student->role === User::ROLE_STUDENT, 422, 'اختر طالبًا نشطًا.');
+        $day = CarbonImmutable::parse($validated['fajr_date'])->toDateString();
+        abort_unless($campaign->covers($day) && in_array($validated['prayer'] ?? PrayerTimeService::FAJR, $campaign->prayers(), true), 422, 'الصلاة أو التاريخ خارج نطاق الحملة.');
         $mosqueId = $validated['mosque_id'] ?? $student->mosque_id;
         abort_unless($mosqueId, 422, 'الطالب غير مرتبط بمسجد — اختر المسجد.');
 
@@ -494,6 +500,7 @@ class AdminManageController extends Controller
                 'student_id' => $student->id,
                 'fajr_date' => CarbonImmutable::parse($validated['fajr_date'])->toDateString(),
                 'prayer' => $validated['prayer'] ?? PrayerTimeService::FAJR,
+                'is_test' => false,
             ],
             [
                 'mosque_id' => $student->mosque_id ?? $mosqueId,
@@ -520,6 +527,7 @@ class AdminManageController extends Controller
             'is_early' => ['sometimes', 'boolean'],
             'reason' => ['required', 'string', 'min:3', 'max:255'],
         ]);
+        abort_if($checkin->status === Checkin::STATUS_DISPUTED, 409, 'احسم الاعتراض أولاً.');
         $before = $checkin->only(['status', 'is_early']);
         $checkin->fill(array_intersect_key($validated, ['status' => 1, 'is_early' => 1]));
         if (($validated['status'] ?? null) === Checkin::STATUS_REJECTED) {

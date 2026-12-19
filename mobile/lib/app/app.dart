@@ -7,7 +7,10 @@ import '../design/tokens.dart';
 import '../features/auth/welcome_screen.dart';
 import '../features/intro/fajr_intro.dart';
 import 'app_scope.dart';
+import '../core/api/models.dart';
 import 'shell.dart';
+import 'checkin_engine.dart';
+import 'service_gate.dart';
 
 /// Root widget: theme (follows the system light/dark setting), Arabic RTL, and the
 /// session gate that restores the last sign-in instantly (works offline).
@@ -45,7 +48,9 @@ class FajrApp extends StatelessWidget {
               statusBarColor: Colors.transparent,
               systemNavigationBarColor: FajrPalette.of(context).background,
             ),
-            child: child!,
+            child: restoreSession && services.checkin is DeviceCheckinEngine
+                ? ServiceGate(engine: services.checkin as DeviceCheckinEngine, child: child!)
+                : child!,
           );
         },
         home: SessionGate(restore: restoreSession, intro: showIntro ?? restoreSession),
@@ -93,7 +98,12 @@ class _SessionGateState extends State<SessionGate> {
           if (services.session.session?.userId == s.userId) {
             services.session.set(updated);
           }
-        }).catchError((_) {});
+        }).catchError((Object error) async {
+          if (error is BackendException && error.status == 401 && services.session.session?.token == s.token) {
+            services.session.set(null);
+            await services.backend.logout();
+          }
+        });
       }
     }
     if (mounted) setState(() => _loading = false);
@@ -114,8 +124,7 @@ class _SessionGateState extends State<SessionGate> {
             color: FajrIntro.background,
             child: opening
                 ? null
-                : const Center(
-                    child: SizedBox.square(dimension: FajrIntro.initialSize, child: DawnSymbol(progress: 0))),
+                : const Center(child: SizedBox.square(dimension: FajrIntro.initialSize, child: DawnSymbol(progress: 0))),
           );
         } else if (current == null) {
           child = WelcomeScreen(key: const ValueKey('welcome'), markKey: opening ? null : _markKey);

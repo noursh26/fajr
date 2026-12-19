@@ -221,7 +221,7 @@ class AdminFullControlAndTestModeTest extends TestCase
 
     public function test_practice_checkin_can_arrive_offline_after_the_window_closes(): void
     {
-        $this->travelTo(CarbonImmutable::parse('2026-03-10 15:00:00', 'Asia/Amman'));
+        $this->travelTo(CarbonImmutable::now('Asia/Amman')->setTime(15, 0));
         $s = $this->student('طالب');
         $this->actingAs($this->admin, 'sanctum')->postJson("/api/v1/admin/mosques/{$this->mosque->id}/test-mode", ['minutes' => 30])->assertOk();
         $this->actingAs($s, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertJsonPath('fajr_schedule_30d.0.is_test', true);
@@ -272,7 +272,7 @@ class AdminFullControlAndTestModeTest extends TestCase
             'checked_in_mosque_id' => $this->mosque->id, 'fajr_date' => now()->toDateString(), 'status' => Checkin::STATUS_AWAITING_QUORUM,
         ]);
 
-        $this->actingAs($coord, 'sanctum')->postJson('/api/v1/supervisor/co-sign', ['checkin_id' => $c->id])->assertStatus(403);
+        $this->actingAs($coord, 'sanctum')->postJson('/api/v1/supervisor/co-sign', ['checkin_id' => $c->id])->assertNotFound();
         $this->actingAs($s, 'sanctum')->getJson("/api/v1/supervisor/transparency-feed?mosque_id={$this->mosque->id}")
             ->assertOk()->assertJsonCount(0, 'awaiting_quorum');
     }

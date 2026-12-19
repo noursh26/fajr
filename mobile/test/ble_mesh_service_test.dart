@@ -11,8 +11,7 @@ import 'package:fajr_mobile/core/time/offline_clock_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _StubTokenService extends BleTokenService {
-  static const defaultSeed =
-      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  static const defaultSeed = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
   @override
   Future<String?> readBleSeed() async => defaultSeed;
@@ -264,7 +263,8 @@ void main() {
       final locPermIdx = log.indexOf('ensureLocationPermission');
       final scanIdx = log.indexOf('scanAdvertisements');
       expect(blePermIdx, greaterThanOrEqualTo(0));
-      expect(locPermIdx, greaterThan(blePermIdx));
+      expect(locPermIdx, lessThan(blePermIdx));
+      expect(log.indexOf('captureDoorGpsPreLock'), lessThan(blePermIdx));
       expect(scanIdx, greaterThan(locPermIdx));
     });
 
@@ -283,7 +283,7 @@ void main() {
       final outcome = await engine.probe(mosqueId: 1, userId: 7);
 
       expect(outcome, ProbeOutcome.bluetoothOff);
-      expect(log, isNot(contains('ensureLocationPermission')));
+      expect(log, contains('ensureLocationPermission'));
       expect(log, isNot(contains('scanAdvertisements')));
     });
   });
@@ -322,7 +322,8 @@ void main() {
       final forged = Uint8List.fromList(utf8.encode(jsonEncode({...edited, 'ct': base64Encode(ct)})));
       expect(await vault.openRelayed(forged), isNull, reason: 'edited bytes');
 
-      final relabelled = Uint8List.fromList(utf8.encode(jsonEncode({...edited, 'issued_at_ms': (edited['issued_at_ms'] as int) + 1})));
+      final relabelled =
+          Uint8List.fromList(utf8.encode(jsonEncode({...edited, 'issued_at_ms': (edited['issued_at_ms'] as int) + 1})));
       expect(await vault.openRelayed(relabelled), isNull, reason: 'the version is signed');
 
       final outsider = await vaultHolding('old', key: base64Encode(List.filled(32, 7)));

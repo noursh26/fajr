@@ -9,10 +9,15 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Checkin extends Model
 {
     public const STATUS_APPROVED = 'approved';
+
     public const STATUS_AWAITING_QUORUM = 'awaiting_quorum';
+
     public const STATUS_PROVISIONAL = 'provisional_approved';
+
     public const STATUS_PENDING_REVIEW = 'pending_review';
+
     public const STATUS_DISPUTED = 'disputed';
+
     public const STATUS_REJECTED = 'rejected';
 
     protected $fillable = [
@@ -23,6 +28,7 @@ class Checkin extends Model
         'fajr_date',
         'prayer',
         'is_test',
+        'location_verified',
         'primary_method',
         'in_main_cluster',
         'peer_edge_count',
@@ -52,6 +58,7 @@ class Checkin extends Model
             'confidence_score' => 'float',
             'is_early' => 'boolean',
             'is_test' => 'boolean',
+            'location_verified' => 'boolean',
             'points_breakdown' => 'array',
             'gps_lat' => 'float',
             'gps_lng' => 'float',

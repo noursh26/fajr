@@ -26,8 +26,7 @@ class _AssistSheetState extends State<AssistSheet> {
 
   bool get _isSupervisor => context.services.session.session?.isSupervisor ?? false;
 
-  /// A regular member vouches for a friend only while they themselves were checked in today:
-  /// the server only counts witnesses who are present.
+  /// Every recorder needs their own check-in, including a supervisor.
   bool? _selfPresent;
   int _revision = 0;
   bool _searching = true;
@@ -36,7 +35,6 @@ class _AssistSheetState extends State<AssistSheet> {
   @override
   void initState() {
     super.initState();
-    _query('');
     _loadSelfPresence();
   }
 
@@ -46,12 +44,14 @@ class _AssistSheetState extends State<AssistSheet> {
     if (session == null) return;
     bool present;
     try {
-      present = session.isSupervisor || await s.checkin.checkedInToday(session.userId);
+      present = await s.checkin.checkedInToday(session.userId);
     } catch (_) {
       if (mounted) setState(() => _unavailable = true);
       return;
     }
-    if (mounted) setState(() => _selfPresent = present);
+    if (!mounted) return;
+    setState(() => _selfPresent = present);
+    if (present) await _query('');
   }
 
   @override
@@ -68,10 +68,11 @@ class _AssistSheetState extends State<AssistSheet> {
     if (!_searching) setState(() => _searching = true);
     try {
       final rows = await s.checkin.searchRoster(q.trim(), excludeId: session.userId);
-      if (mounted && revision == _revision) setState(() {
-        _results = rows;
-        _searching = false;
-      });
+      if (mounted && revision == _revision)
+        setState(() {
+          _results = rows;
+          _searching = false;
+        });
     } catch (_) {
       if (mounted && revision == _revision) setState(() => _unavailable = true);
     }
@@ -108,58 +109,59 @@ class _AssistSheetState extends State<AssistSheet> {
             message: 'لا يُحتسب حضور صديقك إلا إذا كنت أنت حاضراً في المسجد.',
           ),
         ] else ...[
-        const SizedBox(height: Gap.md),
-        FajrTextField(controller: _search, label: 'ابحث بالاسم', icon: Icons.search_rounded, onChanged: _query),
-        const SizedBox(height: Gap.md),
-        Flexible(
-          child: _searching
-              ? const Center(child: CircularProgressIndicator.adaptive())
-              : _results.isEmpty && _search.text.trim().isNotEmpty
-              ? const EmptyState(icon: Icons.search_off_rounded, title: 'لم نجد هذا الاسم', message: 'جرّب جزءًا من الاسم.')
-              : _results.isEmpty
-              ? const EmptyState(
-                  icon: Icons.groups_rounded,
-                  title: 'لا يوجد طلاب',
-                  message: 'تظهر قائمة طلاب مسجدك بعد أول مزامنة مع الإنترنت.',
-                )
-              : ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: _results.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: Gap.xs),
-                  itemBuilder: (_, i) {
-                    final r = _results[i];
-                    // Without an enrolled face there is nothing to compare with, so only a
-                    // supervisor (whose record waits for co-signers) can record them.
-                    final canPick = r.hasBiometric || _isSupervisor;
-                    return FadeSlideIn(
-                      index: i,
-                      child: Opacity(
-                        opacity: canPick ? 1 : 0.5,
-                        child: FajrCard(
-                          radius: Radii.tile,
-                          padding: const EdgeInsets.all(Gap.sm),
-                          onTap: canPick ? () => Navigator.of(context).pop(r) : null,
-                          child: Row(children: [
-                            InitialsAvatar(name: r.name),
-                            const SizedBox(width: Gap.sm),
-                            Expanded(
-                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                Text(r.name, style: t.titleSmall),
-                                if (!r.hasBiometric)
-                                  Text(
-                                    canPick ? 'لم يسجّل وجهه — يحتاج تأكيد مشرف آخر' : 'لم يسجّل وجهه بعد',
-                                    style: t.bodySmall,
+          const SizedBox(height: Gap.md),
+          FajrTextField(controller: _search, label: 'ابحث بالاسم', icon: Icons.search_rounded, onChanged: _query),
+          const SizedBox(height: Gap.md),
+          Flexible(
+            child: _searching
+                ? const Center(child: CircularProgressIndicator.adaptive())
+                : _results.isEmpty && _search.text.trim().isNotEmpty
+                    ? const EmptyState(
+                        icon: Icons.search_off_rounded, title: 'لم نجد هذا الاسم', message: 'جرّب جزءًا من الاسم.')
+                    : _results.isEmpty
+                        ? const EmptyState(
+                            icon: Icons.groups_rounded,
+                            title: 'لا يوجد طلاب',
+                            message: 'تظهر قائمة طلاب مسجدك بعد أول مزامنة مع الإنترنت.',
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: _results.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: Gap.xs),
+                            itemBuilder: (_, i) {
+                              final r = _results[i];
+                              // Without an enrolled face there is nothing to compare with, so only a
+                              // supervisor (whose record waits for co-signers) can record them.
+                              final canPick = r.hasBiometric || _isSupervisor;
+                              return FadeSlideIn(
+                                index: i,
+                                child: Opacity(
+                                  opacity: canPick ? 1 : 0.5,
+                                  child: FajrCard(
+                                    radius: Radii.tile,
+                                    padding: const EdgeInsets.all(Gap.sm),
+                                    onTap: canPick ? () => Navigator.of(context).pop(r) : null,
+                                    child: Row(children: [
+                                      InitialsAvatar(name: r.name),
+                                      const SizedBox(width: Gap.sm),
+                                      Expanded(
+                                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                          Text(r.name, style: t.titleSmall),
+                                          if (!r.hasBiometric)
+                                            Text(
+                                              canPick ? 'لم يسجّل وجهه — يحتاج تأكيد مشرف آخر' : 'لم يسجّل وجهه بعد',
+                                              style: t.bodySmall,
+                                            ),
+                                        ]),
+                                      ),
+                                      if (canPick) Icon(Icons.chevron_right_rounded, color: p.secondaryLabel),
+                                    ]),
                                   ),
-                              ]),
-                            ),
-                            if (canPick) Icon(Icons.chevron_right_rounded, color: p.secondaryLabel),
-                          ]),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
+                                ),
+                              );
+                            },
+                          ),
+          ),
         ],
       ],
     );

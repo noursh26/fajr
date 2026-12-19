@@ -12,7 +12,8 @@ import '../home/dawn_dial.dart';
 /// "My points": the total, what tomorrow is worth (points grow with the streak),
 /// the next milestone bonus, the mosque's rules in plain words, and the history.
 class PointsScreen extends StatefulWidget {
-  const PointsScreen({super.key});
+  final DateTime? today;
+  const PointsScreen({super.key, this.today});
 
   @override
   State<PointsScreen> createState() => _PointsScreenState();
@@ -70,10 +71,15 @@ class _PointsScreenState extends State<PointsScreen> {
                 const SizedBox(height: Gap.lg),
                 if (d == null && _error == null) ..._skeleton(p),
                 if (d == null && _error != null)
-                  EmptyState(icon: Icons.wifi_off_rounded, title: 'تعذّر تحميل النقاط', message: _error!, actionLabel: 'إعادة المحاولة', onAction: _load),
+                  EmptyState(
+                      icon: Icons.wifi_off_rounded,
+                      title: 'تعذّر تحميل النقاط',
+                      message: _error!,
+                      actionLabel: 'إعادة المحاولة',
+                      onAction: _load),
                 if (d != null) ...[
                   if (_error != null) RefreshNotice(retry: _load),
-                  _PointsHero(d: d),
+                  _PointsHero(d: d, today: widget.today ?? DateTime.now()),
                   const SizedBox(height: Gap.lg),
                   FadeSlideIn(index: 4, child: _TomorrowCard(d: d)),
                   const SizedBox(height: Gap.lg),
@@ -84,7 +90,12 @@ class _PointsScreenState extends State<PointsScreen> {
                       index: 6,
                       child: GroupedSection(children: [
                         for (final r in d.rules)
-                          GroupedRow(icon: _ruleIcon(r.kind), iconColor: _ruleColor(p, r.kind), title: r.name, subtitle: r.description, showChevron: false),
+                          GroupedRow(
+                              icon: _ruleIcon(r.kind),
+                              iconColor: _ruleColor(p, r.kind),
+                              title: r.name,
+                              subtitle: r.description,
+                              showChevron: false),
                       ]),
                     ),
                     const SizedBox(height: Gap.lg),
@@ -92,10 +103,14 @@ class _PointsScreenState extends State<PointsScreen> {
                   FadeSlideIn(index: 7, child: Text('السجل', style: t.headlineSmall)),
                   const SizedBox(height: Gap.sm),
                   if (d.timeline.isEmpty)
-                    const EmptyState(icon: Icons.history_rounded, title: 'لا يوجد سجل بعد', message: 'أول فجر تحضره سيظهر هنا مع نقاطه.')
+                    const EmptyState(
+                        icon: Icons.history_rounded, title: 'لا يوجد سجل بعد', message: 'أول فجر تحضره سيظهر هنا مع نقاطه.')
                   else
                     for (var i = 0; i < d.timeline.length; i++)
-                      FadeSlideIn(index: 8 + math.min(i, 8), child: Padding(padding: const EdgeInsets.only(bottom: Gap.xs), child: _EntryTile(e: d.timeline[i]))),
+                      FadeSlideIn(
+                          index: 8 + math.min(i, 8),
+                          child:
+                              Padding(padding: const EdgeInsets.only(bottom: Gap.xs), child: _EntryTile(e: d.timeline[i]))),
                 ],
               ]),
             ),
@@ -119,7 +134,8 @@ class _PointsScreenState extends State<PointsScreen> {
         for (final h in [88.0, 120.0, 64.0])
           Padding(
             padding: const EdgeInsets.only(bottom: Gap.md),
-            child: _Pulse(child: Container(height: h, decoration: ShapeDecoration(color: p.surface, shape: continuous(Radii.card)))),
+            child: _Pulse(
+                child: Container(height: h, decoration: ShapeDecoration(color: p.surface, shape: continuous(Radii.card)))),
           ),
       ];
 
@@ -143,7 +159,8 @@ class _PointsScreenState extends State<PointsScreen> {
 /// total counting up in its middle. Under it, three numbers and the last two weeks.
 class _PointsHero extends StatelessWidget {
   final PointsSummary d;
-  const _PointsHero({required this.d});
+  final DateTime today;
+  const _PointsHero({required this.d, required this.today});
 
   @override
   Widget build(BuildContext context) {
@@ -201,11 +218,15 @@ class _PointsHero extends StatelessWidget {
         FadeSlideIn(
           index: 2,
           child: Row(children: [
-            Expanded(child: _Stat(icon: Icons.mosque_rounded, color: p.accentText, value: d.checkinPoints, label: 'نقاط الحضور')),
+            Expanded(
+                child: _Stat(icon: Icons.mosque_rounded, color: p.accentText, value: d.checkinPoints, label: 'نقاط الحضور')),
             const SizedBox(width: Gap.xs),
-            Expanded(child: _Stat(icon: Icons.local_fire_department_rounded, color: p.info, value: d.longestStreak, label: 'أطول سلسلة')),
+            Expanded(
+                child: _Stat(
+                    icon: Icons.local_fire_department_rounded, color: p.info, value: d.longestStreak, label: 'أطول سلسلة')),
             const SizedBox(width: Gap.xs),
-            Expanded(child: _Stat(icon: Icons.calendar_month_rounded, color: p.success, value: d.approvedDays, label: 'يوم حضور')),
+            Expanded(
+                child: _Stat(icon: Icons.calendar_month_rounded, color: p.success, value: d.approvedDays, label: 'يوم حضور')),
           ]),
         ),
         if (d.adjustmentPoints != 0) ...[
@@ -220,7 +241,7 @@ class _PointsHero extends StatelessWidget {
           ),
         ],
         const SizedBox(height: Gap.md),
-        FadeSlideIn(index: 3, child: _LastDays(timeline: d.timeline)),
+        FadeSlideIn(index: 3, child: _LastDays(timeline: d.timeline, today: today)),
       ]);
     });
   }
@@ -243,7 +264,10 @@ class _Stat extends StatelessWidget {
       child: Column(children: [
         Icon(icon, size: 20, color: color),
         const SizedBox(height: 2),
-        AnimatedNumber(value: value, duration: const Duration(milliseconds: 1100), style: t.titleLarge?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+        AnimatedNumber(
+            value: value,
+            duration: const Duration(milliseconds: 1100),
+            style: t.titleLarge?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
         Text(label, style: t.bodySmall?.copyWith(color: p.secondaryLabel), maxLines: 1, overflow: TextOverflow.ellipsis),
       ]),
     );
@@ -254,7 +278,8 @@ class _Stat extends StatelessWidget {
 /// where an approved check-in earned points. They light up one after another.
 class _LastDays extends StatelessWidget {
   final List<PointsEntry> timeline;
-  const _LastDays({required this.timeline});
+  final DateTime today;
+  const _LastDays({required this.timeline, required this.today});
 
   static const days = 14;
 
@@ -266,8 +291,9 @@ class _LastDays extends StatelessWidget {
       for (final e in timeline)
         if (e.type == 'checkin' && e.points > 0) e.date,
     };
-    final today = DateTime.now();
-    String key(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    String key(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
     final lit = [
       for (var i = days - 1; i >= 0; i--) attended.contains(key(DateTime(today.year, today.month, today.day - i))),
     ];
@@ -330,7 +356,9 @@ class _TomorrowCard extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('سلسلتك الآن ${d.currentStreak} يوم', style: t.titleMedium),
               Text(
-                d.attendedToday ? 'حضورك القادم يساوي ${d.nextPotential} نقطة' : 'حضور الفجر القادم يساوي ${d.nextPotential} نقطة',
+                d.attendedToday
+                    ? 'حضورك القادم يساوي ${d.nextPotential} نقطة'
+                    : 'حضور الفجر القادم يساوي ${d.nextPotential} نقطة',
                 style: t.bodyMedium,
               ),
             ]),
@@ -383,9 +411,12 @@ class _EntryTileState extends State<_EntryTile> {
           Container(
             width: 40,
             height: 40,
-            decoration: BoxDecoration(color: (positive ? p.success : p.danger).withValues(alpha: 0.14), shape: BoxShape.circle),
+            decoration:
+                BoxDecoration(color: (positive ? p.success : p.danger).withValues(alpha: 0.14), shape: BoxShape.circle),
             child: Icon(
-              e.type == 'adjustment' ? (positive ? Icons.card_giftcard_rounded : Icons.remove_circle_rounded) : (e.isEarly ? Icons.alarm_on_rounded : Icons.mosque_rounded),
+              e.type == 'adjustment'
+                  ? (positive ? Icons.card_giftcard_rounded : Icons.remove_circle_rounded)
+                  : (e.isEarly ? Icons.alarm_on_rounded : Icons.mosque_rounded),
               color: positive ? p.success : p.danger,
               size: 20,
             ),
@@ -397,7 +428,8 @@ class _EntryTileState extends State<_EntryTile> {
               Text([e.date, if (e.actor != null) e.actor!].join(' · '), style: t.bodySmall),
             ]),
           ),
-          Text('${positive ? '+' : '−'}${e.points.abs()}', style: t.titleMedium?.copyWith(color: positive ? p.success : p.danger)),
+          Text('${positive ? '+' : '−'}${e.points.abs()}',
+              style: t.titleMedium?.copyWith(color: positive ? p.success : p.danger)),
           if (canOpen)
             AnimatedRotation(
               turns: _open ? 0.5 : 0,
@@ -454,5 +486,6 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => FadeTransition(opacity: Tween(begin: 0.55, end: 1.0).animate(_c), child: widget.child);
+  Widget build(BuildContext context) =>
+      FadeTransition(opacity: Tween(begin: 0.55, end: 1.0).animate(_c), child: widget.child);
 }

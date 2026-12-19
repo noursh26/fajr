@@ -51,6 +51,7 @@ abstract class BleMeshPlatform {
   Future<BlePermissions> requestPermissions();
   Future<bool> isBluetoothOn();
   Future<bool> turnOnBluetooth();
+
   /// Advertises [serviceUuid]; with [beaconUuid], also announces the mosque pack this
   /// phone serves (the advertisement then accepts connections).
   Future<bool> startAdvertising(String serviceUuid, {String? beaconUuid});
@@ -348,8 +349,16 @@ class MosqueMeshService {
   /// The pack transfer started by the last sweep (true if a newer pack was taken).
   Future<bool>? lastRelay;
 
-  MosqueMeshService(this._crypto, {BleMeshPlatform? platform, this.relay})
-      : _platform = platform ?? _DeviceBleMeshPlatform();
+  MosqueMeshService(this._crypto, {BleMeshPlatform? platform, this.relay}) : _platform = platform ?? _DeviceBleMeshPlatform();
+
+  final _recent = <String, CapturedBleSighting>{};
+  List<CapturedBleSighting> recentSightings(int mosque, int user, int now) {
+    final slot = now ~/ (1000 * BleTokenService.bleSlotSeconds);
+    _recent.removeWhere((uuid, s) =>
+        (now - s.observedAtUtcMs).abs() > 20000 ||
+        !BleTokenService.matchesPeerHeader(uuid, mosqueId: mosque, userId: user, slot: slot));
+    return _recent.values.take(24).toList();
+  }
 
   Future<bool> ensureBluetoothEnabled() async {
     final perms = await _platform.requestPermissions();
@@ -381,7 +390,7 @@ class MosqueMeshService {
     required int mosqueId,
     required int userId,
     required int currentUtcMs,
-    Duration duration = const Duration(seconds: 4),
+    Duration duration = const Duration(seconds: 6),
   }) async {
     final perms = await _platform.requestPermissions();
     if (!perms.scan || !await _platform.isBluetoothOn()) {
@@ -443,6 +452,7 @@ class MosqueMeshService {
             if (relay != null) beacons[deviceId] = normalized;
           } else if (normalized != myUuid &&
               BleTokenService.matchesPeerHeader(normalized, mosqueId: mosqueId, userId: userId, slot: slot)) {
+            if ((discovered[normalized]?.rssi ?? -200) >= rssi) return;
             discovered[normalized] = CapturedBleSighting(
               ephemeralUuid: normalized,
               rssi: rssi,
@@ -468,7 +478,11 @@ class MosqueMeshService {
     if (relay != null && beacons.isNotEmpty) {
       lastRelay = _takeNewerPack(relay, beacons, slot).catchError((_) => false);
     }
-    return discovered.values.toList();
+    final ranked = discovered.values.toList()..sort((a, b) => b.rssi.compareTo(a.rssi));
+    _recent
+      ..clear()
+      ..addEntries(ranked.take(24).map((s) => MapEntry(s.ephemeralUuid, s)));
+    return ranked.take(24).toList();
   }
 
   /// Fetches the newest pack a nearby phone announced, if it is newer than ours, and

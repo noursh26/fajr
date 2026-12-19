@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'package:cryptography/cryptography.dart' show SecretBoxAuthenticationError;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -10,12 +11,16 @@ import '../crypto/ble_token_service.dart';
 
 class SyncedSelfCheckinOutcome {
   final String fajrDate;
+  final int? campaignId;
+  final bool isTest;
   final String status;
   final String? rejectionReason;
   final int pointsAwarded;
 
   const SyncedSelfCheckinOutcome({
     required this.fajrDate,
+    this.campaignId,
+    this.isTest = false,
     required this.status,
     this.rejectionReason,
     this.pointsAwarded = 0,
@@ -69,8 +74,7 @@ class OfflineRosterStudent {
     required this.hasBiometric,
   });
 
-  factory OfflineRosterStudent.fromJson(Map<String, dynamic> j) =>
-      OfflineRosterStudent(
+  factory OfflineRosterStudent.fromJson(Map<String, dynamic> j) => OfflineRosterStudent(
         id: (j['id'] as num).toInt(),
         name: j['name'] as String,
         shortCode: j['short_code'] as String?,
@@ -90,6 +94,8 @@ class OfflineOutboxService {
   Database? _db;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
   void Function(OutboxSyncReport report)? _onSyncedReport;
+  Timer? _retry;
+  int _delaySeconds = 15;
   bool _isSyncing = false;
   bool _rerun = false;
   int? _owner;
@@ -98,7 +104,6 @@ class OfflineOutboxService {
   // v1 and v2 keys start with the recorder id, not the assisted student.
   static const _owned = '(idempotency_key GLOB ? OR idempotency_key GLOB ?)';
   List<String> _prefixes(int owner) => ['self_${owner}_*', 'assist_${owner}_*'];
-
 
   OfflineOutboxService({
     required String apiBaseUrl,
@@ -133,19 +138,27 @@ class OfflineOutboxService {
     _owner = null;
     _revision++;
     _dio.options.headers.remove('Authorization');
+    _retry?.cancel();
+    _retry = null;
     _connSub?.cancel();
     _connSub = null;
     _onSyncedReport = null;
   }
 
-  static bool isOnline(List<ConnectivityResult> results) =>
-      results.any((r) => r != ConnectivityResult.none);
+  static bool isOnline(List<ConnectivityResult> results) => results.any((r) => r != ConnectivityResult.none);
 
-  static bool isPermanentSyncRejection(int? statusCode) =>
-      statusCode == 409 || statusCode == 422;
+  static bool isPermanentSyncRejection(int? statusCode) => statusCode == 409 || statusCode == 422;
 
   static String describeRejectionReason(String? reason) {
     switch (reason) {
+      case 'local_record_invalid':
+        return 'تعذّر التحقق من سلامة التسجيل المحفوظ على الهاتف.';
+      case 'recorder_not_present':
+        return 'سجّل حضورك في المسجد قبل تسجيل طالب آخر.';
+      case 'location_accuracy_insufficient':
+      case 'recorder_location_invalid':
+        return 'تعذّر تأكيد موقعك داخل المسجد.';
+      case 'outside_fajr_window':
       case 'outside_30min_fajr_window':
         return 'تم التسجيل خارج نافذة صلاة الفجر المسموحة.';
       case 'outside_mosque_geofence':
@@ -188,12 +201,13 @@ class OfflineOutboxService {
     final rawSelf = body['self_checkin'];
     if (rawSelf is Map) {
       final status = (rawSelf['status'] as String?) ?? 'pending_review';
-      final fajrDate = (rawSelf['fajr_date'] as String?) ??
-          DateTime.now().toUtc().toIso8601String().substring(0, 10);
+      final fajrDate = (rawSelf['fajr_date'] as String?) ?? DateTime.now().toUtc().toIso8601String().substring(0, 10);
       final reason = rawSelf['rejection_reason'] as String?;
       final pts = (rawSelf['points_awarded'] as num?)?.toInt() ?? 0;
       selfOutcome = SyncedSelfCheckinOutcome(
         fajrDate: fajrDate,
+        campaignId: rawSelf['campaign_id'] as int?,
+        isTest: rawSelf['is_test'] == true,
         status: status,
         rejectionReason: reason,
         pointsAwarded: pts,
@@ -229,14 +243,21 @@ class OfflineOutboxService {
     final dbPath = p.join(await getDatabasesPath(), 'fajr_offline.db');
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
+      onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE outbox ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0');
+          await db.execute(_historySchema);
+        }
+      },
       onCreate: (db, _) async {
+        await db.execute(_historySchema);
         await db.execute('''
           CREATE TABLE outbox (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             idempotency_key TEXT UNIQUE,
             payload_json TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL
+            created_at_ms INTEGER NOT NULL, lease_until INTEGER NOT NULL DEFAULT 0
           )
         ''');
         await db.execute('''
@@ -269,6 +290,7 @@ class OfflineOutboxService {
     if (_connSub != null) return;
     _connSub = Connectivity().onConnectivityChanged.listen((results) async {
       if (isOnline(results)) {
+        _delaySeconds = 15;
         await flushOutboxDetailed();
       }
     }, onError: (_) {});
@@ -350,19 +372,46 @@ class OfflineOutboxService {
     final db = await _getDb();
     final sealed = await _crypto.sealRecord(idempotencyKey, jsonEncode(payload));
     if (revision != _revision) throw StateError('Session changed');
-    await db.insert('outbox', {
-      'idempotency_key': idempotencyKey,
-      'payload_json': sealed,
-      'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch,
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.insert(
+        'outbox',
+        {
+          'idempotency_key': idempotencyKey,
+          'payload_json': sealed,
+          'created_at_ms': DateTime.now().toUtc().millisecondsSinceEpoch,
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore);
     // No connectivity check or server round trip on the saving path.
     unawaited(_flushIfOnline());
   }
 
   Future<bool> hasPendingSelf(int userId, String day) async {
     final db = await _getDb();
-    return (await db.query('outbox', columns: ['id'], where: 'idempotency_key = ?',
-        whereArgs: ['self_${userId}_$day'], limit: 1)).isNotEmpty;
+    return (await db.query('outbox',
+            columns: ['id'], where: 'idempotency_key = ?', whereArgs: ['self_${userId}_$day'], limit: 1))
+        .isNotEmpty;
+  }
+
+  /// A queued GPS record is uploaded before any later assisted records.
+  /// A peer-only record must first receive an independent confirmation.
+  Future<bool> hasQueuedLocationProof(int userId, String day) async {
+    if (_owner != userId) return false;
+    final key = 'self_${userId}_$day';
+    final rows =
+        await (await _getDb()).query('outbox', columns: ['payload_json'], where: 'idempotency_key = ?', whereArgs: [key]);
+    if (rows.isEmpty) return false;
+    final (raw, _) = await _crypto.openRecord(key, rows.single['payload_json'] as String);
+    return jsonDecode(raw)['self_checkin']?['primary_method'] == 'gps_only';
+  }
+
+  Future<String?> lastSelfRejection(int userId, String day) async {
+    if (_owner != userId) return null;
+    final db = await _getDb();
+    final rows =
+        await db.query('sync_history', columns: ['result'], where: 'idempotency_key = ?', whereArgs: ['self_${userId}_$day']);
+    if (rows.isEmpty) return null;
+    final result = jsonDecode(rows.first['result'] as String);
+    if (result is Map && result['status'] == 'rejected') return result['reason'] as String? ?? 'server_rejected';
+    return null;
   }
 
   Future<int> pendingOutboxCount() async {
@@ -377,7 +426,20 @@ class OfflineOutboxService {
     final db = await _getDb();
     await db.transaction((txn) async {
       await txn.delete('mosque_roster');
+      if (deletedOwner != null) await txn.delete('sync_history', where: _owned, whereArgs: _prefixes(deletedOwner));
       if (deletedOwner != null) await txn.delete('outbox', where: _owned, whereArgs: _prefixes(deletedOwner));
+    });
+  }
+
+  static const _historySchema =
+      'CREATE TABLE sync_history (idempotency_key TEXT PRIMARY KEY, result TEXT NOT NULL, updated INTEGER NOT NULL)';
+  Future<void> _complete(Database db, Map<String, Object?> row, String result) async {
+    await db.transaction((txn) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await txn.delete('sync_history', where: 'updated < ?', whereArgs: [now - const Duration(days: 45).inMilliseconds]);
+      await txn.insert('sync_history', {'idempotency_key': row['idempotency_key'], 'result': result, 'updated': now},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
     });
   }
 
@@ -387,14 +449,19 @@ class OfflineOutboxService {
     if (payload['self_checkin'] != null) {
       final result = body['self_checkin'];
       final key = payload['self_checkin']['idempotency_key'];
-      if (result is! Map || !decisions.contains(result['status']) ||
-          key is! String || result['fajr_date'] != key.split('_').last) return false;
+      if (result is! Map ||
+          !decisions.contains(result['status']) ||
+          (payload['campaign_id'] != null && payload['campaign_id'] != result['campaign_id']) ||
+          key is! String ||
+          result['fajr_date'] != key.split('_').last) return false;
     }
     final assisted = payload['assisted_checkins'];
     if (assisted is List) {
       final results = body['assisted_checkins'];
-      if (results is! List || !assisted.every((student) => results.any((r) =>
-          r is Map && r['student_id'] == student['student_id'] && decisions.contains(r['status'])))) return false;
+      if (results is! List ||
+          !assisted.every((student) =>
+              results.any((r) => r is Map && r['student_id'] == student['student_id'] && decisions.contains(r['status']))))
+        return false;
     }
     return true;
   }
@@ -420,58 +487,86 @@ class OfflineOutboxService {
 
       for (final row in rows) {
         if (revision != _revision) break;
-        final key = row['idempotency_key'] as String;
-        Map<String, dynamic> map;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final lease = now + 90000;
+        final claimed = await db.update('outbox', {'lease_until': lease},
+            where: 'id = ? AND (lease_until <= ? OR lease_until > ?)', whereArgs: [row['id'], now, lease]);
+        if (claimed != 1) break;
         try {
-          final (payload, signature) = await _crypto.openRecord(key, row['payload_json'] as String);
-          map = (jsonDecode(payload) as Map).cast<String, dynamic>();
-          map['sig_alg'] = 'ed25519';
-          map['payload_signature_ed25519'] = signature;
-          map['signed_payload'] = payload;
-        } catch (_) {
-          // A temporarily unavailable keystore must not destroy queued check-ins.
-          continue;
-        }
-        if (revision != _revision) break;
-        try {
-          final response = await _dio.post(
-            '/sync/outbox',
-            data: map,
-            options: Options(followRedirects: false),
-          );
-
-          if (response.statusCode != null &&
-              response.statusCode! >= 200 &&
-              response.statusCode! < 300) {
-            if (!acknowledges(map, response.data)) break;
-            final parsed = parseSyncResponse(response.data);
-            await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
-            synced++;
-
-            if (parsed.selfOutcome != null) latestSelf = parsed.selfOutcome;
-            allAssisted.addAll(parsed.assistedOutcomes);
-          }
-        } on DioException catch (e) {
-          final code = e.response?.statusCode;
-          if (isPermanentSyncRejection(code) && e.response?.data is Map) {
-            await db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
-            if (map['self_checkin'] is Map) {
-              final body = e.response?.data;
-              final msg = body is Map ? body['message'] as String? : null;
-              latestSelf = SyncedSelfCheckinOutcome(
-                fajrDate: key.split('_').last,
-                status: 'rejected',
-                rejectionReason: msg,
-              );
-            } else if (map['assisted_checkins'] is List) {
-              for (final a in map['assisted_checkins']) {
-                allAssisted.add(SyncedAssistedOutcome(studentId: a['student_id'], status: 'rejected'));
-              }
+          final key = row['idempotency_key'] as String;
+          Map<String, dynamic> map;
+          try {
+            final (payload, signature) = await _crypto.openRecord(key, row['payload_json'] as String);
+            map = (jsonDecode(payload) as Map).cast<String, dynamic>();
+            map['sig_alg'] = 'ed25519';
+            map['payload_signature_ed25519'] = signature;
+            map['signed_payload'] = payload;
+          } catch (error) {
+            if (error is! FormatException && error is! SecretBoxAuthenticationError) break;
+            const reason = 'local_record_invalid';
+            await _complete(db, row, jsonEncode({'status': 'rejected', 'reason': reason}));
+            if (key.startsWith('self_')) {
+              latestSelf =
+                  SyncedSelfCheckinOutcome(fajrDate: key.split('_').last, status: 'rejected', rejectionReason: reason);
+            } else {
+              final target = int.tryParse(key.split('_').elementAtOrNull(2) ?? '');
+              if (target != null)
+                allAssisted.add(SyncedAssistedOutcome(studentId: target, status: 'rejected', reason: reason));
             }
             continue;
           }
-          // Transient error (offline, timeout, 401, 5xx) — stop and retry later.
-          break;
+          if (revision != _revision) break;
+          try {
+            final response = await _dio.post(
+              '/sync/outbox',
+              data: map,
+              options: Options(followRedirects: false),
+            );
+
+            if (response.statusCode != null && response.statusCode! >= 200 && response.statusCode! < 300) {
+              if (!acknowledges(map, response.data)) break;
+              final parsed = parseSyncResponse(response.data);
+              await _complete(
+                  db,
+                  row,
+                  jsonEncode({
+                    'status': parsed.selfOutcome?.status,
+                    'reason': parsed.selfOutcome?.rejectionReason,
+                    'assisted': [
+                      for (final a in parsed.assistedOutcomes) {'status': a.status, 'reason': a.reason}
+                    ]
+                  }));
+              synced++;
+
+              if (parsed.selfOutcome != null) latestSelf = parsed.selfOutcome;
+              allAssisted.addAll(parsed.assistedOutcomes);
+            }
+          } on DioException catch (e) {
+            final code = e.response?.statusCode;
+            if (isPermanentSyncRejection(code) && e.response?.data is Map) {
+              await _complete(db, row, jsonEncode({'status': 'rejected', 'code': code, 'reason': e.response?.data['code']}));
+              if (map['self_checkin'] is Map) {
+                final body = e.response?.data;
+                final msg = body is Map ? body['message'] as String? : null;
+                latestSelf = SyncedSelfCheckinOutcome(
+                  fajrDate: key.split('_').last,
+                  campaignId: map['campaign_id'] as int?,
+                  isTest: key.contains('_practice_'),
+                  status: 'rejected',
+                  rejectionReason: msg,
+                );
+              } else if (map['assisted_checkins'] is List) {
+                for (final a in map['assisted_checkins']) {
+                  allAssisted.add(SyncedAssistedOutcome(studentId: a['student_id'], status: 'rejected'));
+                }
+              }
+              continue;
+            }
+            // Transient error (offline, timeout, 401, 5xx) — stop and retry later.
+            break;
+          }
+        } finally {
+          await db.update('outbox', {'lease_until': 0}, where: 'id = ? AND lease_until = ?', whereArgs: [row['id'], lease]);
         }
       }
     } catch (_) {
@@ -485,6 +580,17 @@ class OfflineOutboxService {
     }
 
     if (revision != _revision) return const OutboxSyncReport();
+    if (_connSub != null) {
+      _retry?.cancel();
+      if (await pendingOutboxCount() > 0 && revision == _revision) {
+        _retry = Timer(Duration(seconds: _delaySeconds), () {
+          if (_connSub != null && revision == _revision) unawaited(_flushIfOnline());
+        });
+        if (_delaySeconds < 240) _delaySeconds *= 2;
+      } else {
+        _delaySeconds = 15;
+      }
+    }
     final report = OutboxSyncReport(
       syncedRecords: synced,
       selfOutcome: latestSelf,
@@ -500,6 +606,8 @@ class OfflineOutboxService {
   Future<int> flushOutboxNow() async => (await flushOutboxDetailed()).syncedRecords;
 
   void dispose() {
+    _retry?.cancel();
+    _retry = null;
     _connSub?.cancel();
     _connSub = null;
     _onSyncedReport = null;

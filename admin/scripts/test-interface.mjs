@@ -32,6 +32,10 @@ try {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     assert.equal(overflow, 0, name + " viewport overflow");
     if (out) await page.screenshot({ path: `${out}/${name}.png`, animations: "disabled" });
+    if (name.endsWith("window")) {
+      console.log(await page.title(), page.url());
+      assert((await page.locator("main").innerText()).length>50);
+    }
     console.log("OK", name);
   }
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -74,6 +78,10 @@ try {
   await check("login");
   await page.locator("#admin-login-identifier").fill(env.FAJR_TEST_LOGIN);
   await page.locator("#admin-login-password").fill(env.FAJR_TEST_PASSWORD);
+  if (env.ADMIN_GATE_KEY) {
+    await page.locator("summary").filter({ hasText: "التحقّق الإضافي للإدارة" }).click();
+    await page.locator('input[name="gate"]').fill(env.ADMIN_GATE_KEY);
+  }
   await page.locator('button[type="submit"]').click();
   const nav = page.locator("#admin-sidebar-nav button");
   await nav.first().waitFor();
@@ -109,6 +117,19 @@ try {
       assert.equal(await item.getAttribute("aria-current"), "page");
       await page.waitForLoadState("networkidle");
       await check(prefix + i);
+      const duration=page.locator('input[name="duration"]').first();
+      if (await duration.count()) {
+        const previous=await duration.inputValue();
+        assert.equal(previous,small ? "52":"45");
+        const changed=small ? "45":"52";
+        await duration.fill(changed);
+        const saved=page.waitForResponse(r=>r.request().method()==="PATCH" && r.url().includes("/admin/campaigns/"));
+        await button("حفظ المدة").first().click();
+        assert.equal((await saved).status(),200);
+        await page.getByText(changed+" د",{exact:true}).first().waitFor();
+        await page.locator('input[name="duration"]').first().evaluate(el=>el.scrollIntoView({block:"center"}));
+        await check(prefix+"window");
+      }
       if (i !== 2) continue;
       const search = page.getByPlaceholder("بحث بالاسم أو الكود...");
       const edit = button(small ? "تعديل / حذف" : "تعديل");

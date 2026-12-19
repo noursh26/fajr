@@ -39,10 +39,15 @@ void main() {
     final backend = FakeBackend.openNow();
     final engine = FakeEngine();
     final scans = <FaceScanMode>[];
-    await pumpApp(tester, fakeServices(backend: backend, engine: engine, onScan: (m) {
-      scans.add(m);
-      return demoFace();
-    }));
+    await pumpApp(
+        tester,
+        fakeServices(
+            backend: backend,
+            engine: engine,
+            onScan: (m) {
+              scans.add(m);
+              return demoFace();
+            }));
 
     expect(find.text('رجال الفجر'), findsOneWidget);
     await tapText(tester, 'إنشاء حساب جديد');
@@ -99,38 +104,53 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('minors add a guardian, and the guardian face is scanned too', (tester) async {
-    setPhone(tester);
-    final backend = FakeBackend();
-    var scans = 0;
-    await pumpApp(tester, fakeServices(backend: backend, onScan: (m) {
-      scans++;
-      return demoFace(v: scans * 0.1);
-    }));
-    await tapText(tester, 'إنشاء حساب جديد');
-    await tester.enterText(find.byType(TextField).first, 'سامي خالد');
-    await settle(tester);
-    await tapText(tester, 'متابعة');
-    await tapText(tester, 'من 12 إلى 14 سنة');
-    await tapText(tester, 'متابعة');
-    expect(find.text('3/8'), findsOneWidget); // guardian step added
-    await tapText(tester, 'مسجد النور');
-    await tapText(tester, 'متابعة');
-    await enterPin(tester, '1593');
-    await enterPin(tester, '1593');
-    await tapText(tester, 'ابدأ المسح');
-    await tapText(tester, 'متابعة');
-    await tester.enterText(find.byType(TextField).first, 'أحمد سامي');
-    await settle(tester);
-    await tapText(tester, 'ابدأ المسح');
-    await tapText(tester, 'متابعة');
-    await tapText(tester, 'إنشاء الحساب');
-    expect(scans, 2);
-    expect(backend.lastRegistration!.guardianName, 'أحمد سامي');
-    expect(backend.lastRegistration!.guardianFace, isNotNull);
-    await unmount(tester);
-  });
-
+  for (final group in ['10 سنوات أو أقل', 'من 11 إلى 14 سنة', 'من 15 إلى 17 سنة']) {
+    final child = group.startsWith('10');
+    testWidgets('registration asks for guardian consent and only scans the guardian through age ten ($group)',
+        (tester) async {
+      setPhone(tester);
+      final backend = FakeBackend();
+      var scans = 0;
+      await pumpApp(
+          tester,
+          fakeServices(
+              backend: backend,
+              onScan: (m) {
+                scans++;
+                return demoFace(v: scans * 0.1);
+              }));
+      await tapText(tester, 'إنشاء حساب جديد');
+      await tester.enterText(find.byType(TextField).first, 'سامي خالد');
+      await settle(tester);
+      await tapText(tester, 'متابعة');
+      await tapText(tester, group);
+      await tapText(tester, 'متابعة');
+      expect(find.text('3/8'), findsOneWidget); // guardian step added
+      await tapText(tester, 'مسجد النور');
+      await tapText(tester, 'متابعة');
+      await enterPin(tester, '1593');
+      await enterPin(tester, '1593');
+      await tapText(tester, 'ابدأ المسح');
+      await tapText(tester, 'متابعة');
+      await tester.enterText(find.byType(TextField).first, 'أحمد سامي');
+      await settle(tester);
+      await tester.ensureVisible(find.byType(CheckboxListTile));
+      await tester.tap(find.byType(CheckboxListTile));
+      await settle(tester);
+      if (child) {
+        await tester.ensureVisible(find.text('ابدأ المسح'));
+        await tapText(tester, 'ابدأ المسح');
+      } else {
+        expect(find.text('ابدأ المسح'), findsNothing);
+      }
+      await tapText(tester, 'متابعة');
+      await tapText(tester, 'إنشاء الحساب');
+      expect(scans, child ? 2 : 1);
+      expect(backend.lastRegistration!.guardianName, 'أحمد سامي');
+      expect(backend.lastRegistration!.guardianFace, child ? isNotNull : isNull);
+      await unmount(tester);
+    });
+  }
   testWidgets('sign in with username and PIN; wrong PIN shakes and clears', (tester) async {
     setPhone(tester);
     final backend = FakeBackend.openNow()..loginError = const BackendException('اسم المستخدم أو الرمز غير صحيح');
@@ -185,7 +205,8 @@ void main() {
     backend.streakDays = 10;
     engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'approved', pointsAwarded: 15),
+      selfOutcome: SyncedSelfCheckinOutcome(
+          fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'approved', pointsAwarded: 15),
     ));
     await settle(tester);
     expect(find.text('تم اعتماد حضورك!'), findsOneWidget);
@@ -318,27 +339,16 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('supervisor awards points to several students at once', (tester) async {
+  testWidgets('supervisor only sees attendance controls', (tester) async {
     setPhone(tester);
     final backend = FakeBackend();
     await pumpApp(tester, fakeServices(backend: backend, session: supervisorSession));
     await tapText(tester, 'الإشراف');
-    await tapText(tester, 'عمر سعيد');
-    await tapText(tester, 'زيد علي');
-    expect(find.text('2 محدد'), findsOneWidget);
-    await tapText(tester, 'منح / خصم نقاط');
-    await tapText(tester, '10');
-    await tapText(tester, 'مساعدة');
-    await tapText(tester, 'منح 10 نقطة'); // no reason yet
-    expect(find.textContaining('اكتب سبباً'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).last, 'ساعدا في ترتيب المصلى');
-    await tapText(tester, 'منح 10 نقطة');
-    expect(backend.calls, contains('adjust:1,3:10:helper'));
-    expect(find.textContaining('تم تحديث نقاط 2'), findsOneWidget);
-
-    await tapText(tester, 'مراجعة الحضور');
-    await tapText(tester, 'تأكيد');
-    expect(backend.calls, contains('cosign:11'));
+    expect(find.text('مراجعة الحضور'), findsOneWidget);
+    expect(find.text('نقاط الطلاب'), findsNothing);
+    expect(find.text('منح / خصم نقاط'), findsNothing);
+    expect(find.text('تأكيد'), findsNothing);
+    expect(find.text('اعتراض'), findsNothing);
     await unmount(tester);
   });
 
@@ -441,15 +451,19 @@ void main() {
 
     engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'awaiting_quorum'),
+      selfOutcome:
+          SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'awaiting_quorum'),
     ));
     await settle(tester);
-    expect(find.text('بانتظار اعتماد الحضور'), findsOneWidget);
+    expect(find.text('بانتظار مزامنة الأجهزة'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'rejected', rejectionReason: 'outside_mosque_geofence'),
+      selfOutcome: SyncedSelfCheckinOutcome(
+          fajrDate: DateTime.now().toIso8601String().substring(0, 10),
+          status: 'rejected',
+          rejectionReason: 'outside_mosque_geofence'),
     ));
     await settle(tester);
     expect(find.text('لم يُعتمد التسجيل'), findsOneWidget);
@@ -457,7 +471,8 @@ void main() {
 
     engine.emitSync(OutboxSyncReport(
       syncedRecords: 1,
-      selfOutcome: SyncedSelfCheckinOutcome(fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'approved', pointsAwarded: 15),
+      selfOutcome: SyncedSelfCheckinOutcome(
+          fajrDate: DateTime.now().toIso8601String().substring(0, 10), status: 'approved', pointsAwarded: 15),
     ));
     await settle(tester);
     expect(find.text('تم اعتماد حضورك!'), findsOneWidget);

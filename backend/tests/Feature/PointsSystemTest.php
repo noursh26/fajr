@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Domain\Points\PointsLedgerService;
 use App\Models\Campaign;
 use App\Models\Checkin;
 use App\Models\Mosque;
@@ -178,27 +179,14 @@ class PointsSystemTest extends TestCase
         $this->assertDatabaseHas('audit_chain', ['action' => 'points_adjustment_reverted']);
     }
 
-    public function test_supervisor_quick_points_limited_to_own_mosque_and_magnitude(): void
+    public function test_supervisor_cannot_change_points_through_either_api(): void
     {
-        $outsider = User::create(['name' => 'غريب', 'username' => 'outsider', 'role' => User::ROLE_STUDENT, 'mosque_id' => $this->otherMosque->id, 'status' => 'active']);
-
-        $roster = $this->actingAs($this->coordinator, 'sanctum')->getJson('/api/v1/supervisor/points/roster')->assertOk();
-        $this->assertSame([$this->student->id], array_column($roster->json('students'), 'id'));
-
-        $this->actingAs($this->coordinator, 'sanctum')
-            ->postJson('/api/v1/supervisor/points/adjust', ['student_ids' => [$this->student->id], 'points' => 10, 'category' => 'helper', 'reason' => 'أحضر صديقاً'])
-            ->assertCreated()
-            ->assertJsonPath('totals.0.total_points', 10);
-
-        $this->actingAs($this->coordinator, 'sanctum')
-            ->postJson('/api/v1/supervisor/points/adjust', ['student_ids' => [$outsider->id], 'points' => 5, 'category' => 'encouragement', 'reason' => 'محاولة'])
-            ->assertForbidden();
-
-        $this->actingAs($this->coordinator, 'sanctum')
-            ->postJson('/api/v1/supervisor/points/adjust', ['student_ids' => [$this->student->id], 'points' => 500, 'category' => 'encouragement', 'reason' => 'كثير'])
-            ->assertStatus(422)->assertJsonValidationErrors(['points']);
-
-        $this->actingAs($this->student, 'sanctum')->getJson('/api/v1/supervisor/points/roster')->assertForbidden();
+        $this->actingAs($this->coordinator, 'sanctum');
+        $payload = ['student_ids' => [$this->student->id], 'points' => 10, 'category' => 'helper', 'reason' => 'تشجيع'];
+        $this->getJson('/api/v1/supervisor/points/roster')->assertNotFound();
+        $this->postJson('/api/v1/supervisor/points/adjust', $payload)->assertNotFound();
+        $this->postJson('/api/v1/admin/point-adjustments', $payload)->assertForbidden();
+        $this->assertDatabaseCount('point_adjustments', 0);
     }
 
     public function test_student_summary_shows_live_streak_next_reward_and_timeline(): void
@@ -212,7 +200,7 @@ class PointsSystemTest extends TestCase
             $this->approve($this->student, $this->day($d));
         }
         PointAdjustment::create(['campaign_id' => $this->campaign->id, 'student_id' => $this->student->id, 'actor_id' => $this->coordinator->id, 'points' => 5, 'category' => 'encouragement', 'reason' => 'أحسنت', 'fajr_date' => $this->day(1)]);
-        app(\App\Domain\Points\PointsLedgerService::class)->refreshTotals($this->student, $this->campaign);
+        app(PointsLedgerService::class)->refreshTotals($this->student, $this->campaign);
 
         $res = $this->actingAs($this->student, 'sanctum')->getJson('/api/v1/points/me')->assertOk();
         $res->assertJsonPath('total_points', 35)
@@ -232,9 +220,9 @@ class PointsSystemTest extends TestCase
 
     public function test_excused_day_keeps_streak_in_ledger(): void
     {
-        $this->approve($this->student, $this->day(4));
-        StreakFreeze::create(['student_id' => $this->student->id, 'campaign_id' => $this->campaign->id, 'fajr_date' => $this->day(3), 'reason' => 'مرض', 'status' => 'approved']);
-        $this->approve($this->student, $this->day(2));
+        $this->approve($this->student, $this->day(3));
+        StreakFreeze::create(['student_id' => $this->student->id, 'campaign_id' => $this->campaign->id, 'fajr_date' => $this->day(2), 'reason' => 'مرض', 'status' => 'approved']);
+        $this->approve($this->student, $this->day(1));
 
         $this->assertSame(2, StreakState::where('student_id', $this->student->id)->value('current_streak'));
     }
@@ -245,7 +233,7 @@ class PointsSystemTest extends TestCase
         $this->assertSame(10, StreakState::where('student_id', $this->student->id)->value('total_points'));
 
         $checkin->update(['status' => Checkin::STATUS_REJECTED]);
-        app(\App\Domain\Points\PointsLedgerService::class)->recalculateStudent($this->student, $this->campaign);
+        app(PointsLedgerService::class)->recalculateStudent($this->student, $this->campaign);
 
         $this->assertSame(0, StreakState::where('student_id', $this->student->id)->value('total_points'));
     }

@@ -27,6 +27,11 @@ return [
     | and Super Admin web login must present a matching `X-Fajr-Admin-Gate`
     | header, or the server silently responds with 404 Not Found.
     */
+    'admin_totp_secrets' => json_decode((string) env('FAJR_ADMIN_TOTP_SECRETS', '{}'), true, flags: JSON_THROW_ON_ERROR),
+    'require_admin_totp' => env('FAJR_REQUIRE_ADMIN_TOTP', false),
+    'app_check_enforce' => env('FAJR_APP_CHECK_ENFORCE', false),
+    'project_number' => env('FIREBASE_PROJECT_NUMBER'),
+    'app_ids' => array_filter(explode(',', (string) env('FIREBASE_APP_IDS', ''))),
     'admin_gate_key' => env('FAJR_ADMIN_GATE_KEY'),
 
     /*

@@ -16,6 +16,7 @@ enum CheckinFailure implements Exception {
   outside('أنت خارج نطاق المسجد. اقترب من المسجد وأعد المحاولة.'),
   closed('انتهى وقت التسجيل لهذا الفجر.'),
   invalidFace('لم يكتمل التحقق من الوجه. أعد المحاولة.'),
+  presence('سجّل حضورك في هذا المسجد أولًا.'),
   interrupted('توقّف التحقق. أعد المحاولة.');
 
   final String message;
@@ -31,7 +32,7 @@ class MosqueFence {
 
   const MosqueFence._(this.id, this.latitude, this.longitude, this.radiusM);
 
-  int get limitM => math.max(120, radiusM + 30);
+  int get limitM => radiusM + 30;
 
   static bool _valid(double lat, double lng) => lat.abs() <= 90 && lng.abs() <= 180 && (lat != 0 || lng != 0);
 
@@ -68,8 +69,8 @@ class MosqueFence {
         fix.gpsSatelliteUtcMs > window.windowClosesUtcMs + 30000) {
       throw CheckinFailure.expired;
     }
-    if (distanceM(fix.latitude, fix.longitude) > limitM) throw CheckinFailure.outside;
-    if (!fix.accuracyM.isFinite || fix.accuracyM <= 0 || fix.accuracyM > limitM) {
+    if (distanceM(fix.latitude, fix.longitude) > radiusM + math.min(30, fix.accuracyM)) throw CheckinFailure.outside;
+    if (!fix.accuracyM.isFinite || fix.accuracyM <= 0 || fix.accuracyM > math.min(65, radiusM)) {
       throw CheckinFailure.inaccurate;
     }
   }

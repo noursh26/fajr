@@ -74,7 +74,7 @@ class MeshPackTest extends TestCase
         $this->assertNotNull($pack['mosque_roster'][0]['short_code']);
 
         $opened = app(MeshPackService::class)->open($this->mosque, $pack['mesh']['sealed']);
-        $this->assertNotEmpty($opened['mosque_roster']);
+        $this->assertEmpty($opened['mosque_roster']);
         foreach ($opened['mosque_roster'] as $member) {
             $this->assertNull($member['short_code']);
         }

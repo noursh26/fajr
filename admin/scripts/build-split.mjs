@@ -1,15 +1,11 @@
 #!/usr/bin/env node
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const appDir = path.join(rootDir, "src", "app");
-const internalConsolePage = path.join(rootDir, "src", "internal-console", "page.tsx");
-const outDir = path.join(rootDir, "out");
-const nextDir = path.join(rootDir, ".next");
 const distBundleDir = path.join(rootDir, "dist-bundle");
 
 const rawSecretPath = (process.env.ADMIN_SECRET_PATH || "").trim().replace(/^\/+|\/+$/g, "");
@@ -20,25 +16,38 @@ function rmrf(target) {
   fs.rmSync(target, { recursive: true, force: true });
 }
 
-function runNextBuild(extraEnv) {
-  rmrf(outDir);
-  // Clear .next/types & server manifests between distinct basePath builds while preserving .next/cache
-  if (fs.existsSync(nextDir)) {
-    for (const entry of fs.readdirSync(nextDir)) {
-      if (entry !== "cache") {
-        rmrf(path.join(nextDir, entry));
-      }
+// Build in a private working copy. A killed build must never leave the console
+// as the public home page, or overwrite edits made while Next.js was running.
+function runNextBuild(extraEnv, { consoleOnly = false } = {}) {
+  const workingDir = fs.mkdtempSync(path.join(rootDir, ".split-build-"));
+  try {
+    for (const entry of ["package.json", "tsconfig.json", "next.config.ts", "src", "public"]) {
+      fs.cpSync(path.join(rootDir, entry), path.join(workingDir, entry), { recursive: true });
     }
+    if (consoleOnly) {
+      const app = path.join(workingDir, "src", "app");
+      rmrf(path.join(app, "download"));
+      rmrf(path.join(app, "privacy"));
+      fs.copyFileSync(path.join(workingDir, "src", "internal-console", "page.tsx"), path.join(app, "page.tsx"));
+    }
+
+    const env = { ...process.env, NEXT_STATIC_EXPORT: "true", ...extraEnv };
+    for (const key of ["ADMIN_GATE_KEY", "NEXT_PUBLIC_ADMIN_GATE_KEY", "ADMIN_SECRET_PATH"]) delete env[key];
+    execFileSync(process.execPath, [path.join(rootDir, "node_modules", "next", "dist", "bin", "next"), "build"], {
+      cwd: workingDir,
+      stdio: "inherit",
+      env,
+    });
+
+    const destination = consoleOnly ? path.join(distBundleDir, rawSecretPath) : distBundleDir;
+    const output = path.join(workingDir, "out");
+    for (const entry of fs.readdirSync(output)) {
+      if (consoleOnly && ["brand", "fonts", "robots.txt"].includes(entry)) continue;
+      fs.cpSync(path.join(output, entry), path.join(destination, entry), { recursive: true });
+    }
+  } finally {
+    fs.rmSync(workingDir, { recursive: true, force: true, maxRetries: 3 });
   }
-  execSync("npx next build", {
-    cwd: rootDir,
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      NEXT_STATIC_EXPORT: "true",
-      ...extraEnv,
-    },
-  });
 }
 
 function walkFiles(dir, results = []) {
@@ -75,7 +84,7 @@ function assertPublicBundleHasZeroAdminLeak(dir) {
     for (const pat of forbiddenPatterns) {
       if (text.includes(pat)) {
         throw new Error(
-          `SECURITY VIOLATION: Forbidden admin marker "${pat}" leaked into public file ${path.relative(dir, file)}!`
+          `SECURITY VIOLATION: Forbidden admin marker leaked into public file ${path.relative(dir, file)}!`
         );
       }
     }
@@ -93,10 +102,8 @@ console.log("[build-split] Pass 1/2: Exporting Public App-Only Site (/, /downloa
 runNextBuild({
   NEXT_BASE_PATH: "",
   NEXT_PUBLIC_API_BASE_URL: "",
-  NEXT_PUBLIC_ADMIN_GATE_KEY: "",
 });
 
-fs.cpSync(outDir, distBundleDir, { recursive: true });
 assertPublicBundleHasZeroAdminLeak(distBundleDir);
 
 // Verify mandatory public entrypoints
@@ -117,66 +124,40 @@ if (rawSecretPath) {
   }
 
   console.log("[build-split] Pass 2/2: Exporting Isolated Hidden Admin Console...");
-  const backupDir = path.join(rootDir, ".app-public-backup");
-  rmrf(backupDir);
-  fs.cpSync(appDir, backupDir, { recursive: true });
+  runNextBuild({
+    NEXT_BASE_PATH: `/${rawSecretPath}`,
+    NEXT_PUBLIC_API_BASE_URL: apiBaseUrl,
+  }, { consoleOnly: true });
 
-  try {
-    // Strip public download/privacy pages from the hidden console build and mount internal console as index
-    rmrf(path.join(appDir, "download"));
-    rmrf(path.join(appDir, "privacy"));
-    fs.copyFileSync(internalConsolePage, path.join(appDir, "page.tsx"));
+  const hiddenTargetDir = path.join(distBundleDir, rawSecretPath);
+  const secretHtaccess = [
+    "Options -Indexes -MultiViews",
+    "DirectoryIndex index.html",
+    "<IfModule mod_headers.c>",
+    '    Header always set X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"',
+    '    Header always set Referrer-Policy "no-referrer"',
+    '    Header always set Cache-Control "no-store, no-cache, must-revalidate, private"',
+    '    Header always set X-LiteSpeed-Cache-Control "no-cache"',
+    "</IfModule>",
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(hiddenTargetDir, ".htaccess"), secretHtaccess, "utf8");
 
-    runNextBuild({
-      NEXT_BASE_PATH: `/${rawSecretPath}`,
-      NEXT_PUBLIC_API_BASE_URL: apiBaseUrl,
-      NEXT_PUBLIC_ADMIN_GATE_KEY: adminGateKey,
-    });
-
-    const hiddenTargetDir = path.join(distBundleDir, rawSecretPath);
-    fs.mkdirSync(hiddenTargetDir, { recursive: true });
-
-    // Copy only admin HTML + isolated _next/ chunks (brand images & fonts are already served from root /)
-    for (const entry of fs.readdirSync(outDir)) {
-      if (entry === "brand" || entry === "fonts" || entry === "robots.txt") continue;
-      fs.cpSync(path.join(outDir, entry), path.join(hiddenTargetDir, entry), {
-        recursive: true,
-      });
-    }
-
-    // Add strict anti-indexing, no-referrer, and no-cache .htaccess inside the secret directory
-    const secretHtaccess = [
-      "Options -Indexes -MultiViews",
-      "DirectoryIndex index.html",
-      "<IfModule mod_headers.c>",
-      '    Header always set X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"',
-      '    Header always set Referrer-Policy "no-referrer"',
-      '    Header always set Cache-Control "no-store, no-cache, must-revalidate, private"',
-      '    Header always set X-LiteSpeed-Cache-Control "no-cache"',
-      "</IfModule>",
-      "",
-    ].join("\n");
-    fs.writeFileSync(path.join(hiddenTargetDir, ".htaccess"), secretHtaccess, "utf8");
-
-    if (!fs.existsSync(path.join(hiddenTargetDir, "index.html"))) {
-      throw new Error("Hidden admin console index.html failed to export!");
-    }
-
-    // Re-check that localhost API URL did not leak into the admin bundle
-    for (const file of walkFiles(path.join(hiddenTargetDir, "_next"))) {
-      if (!file.endsWith(".js")) continue;
-      const content = fs.readFileSync(file, "utf8");
-      if (content.includes("127.0.0.1:8000")) {
-        throw new Error(`ERROR: Localhost API URL leaked into hidden admin bundle (${file})!`);
-      }
-    }
-
-    console.log("[build-split] Hidden Admin Console exported & hardened successfully.");
-  } finally {
-    rmrf(appDir);
-    fs.cpSync(backupDir, appDir, { recursive: true });
-    rmrf(backupDir);
+  if (!fs.existsSync(path.join(hiddenTargetDir, "index.html"))) {
+    throw new Error("Hidden admin console index.html failed to export!");
   }
+
+  // Re-check that localhost API URL did not leak into the admin bundle
+  for (const file of walkFiles(hiddenTargetDir)) {
+    if (!/\.(html|js|css|json|txt)$/i.test(file)) continue;
+    const content = fs.readFileSync(file, "utf8");
+    if (adminGateKey && content.includes(adminGateKey)) throw new Error("Admin gate key in build output");
+    if (content.includes("127.0.0.1:8000")) {
+      throw new Error(`ERROR: Localhost API URL leaked into hidden admin bundle (${file})!`);
+    }
+  }
+
+  console.log("[build-split] Hidden Admin Console exported & hardened successfully.");
 } else {
   console.log("[build-split] ADMIN_SECRET_PATH not set — exported Public App-Only bundle only.");
 }

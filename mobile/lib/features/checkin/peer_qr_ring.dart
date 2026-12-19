@@ -94,6 +94,19 @@ class _PeerQrRingState extends State<PeerQrRing> {
       for (final b in capture.barcodes) {
         final raw = b.rawValue?.trim().toLowerCase() ?? '';
         if (!BleTokenService.matchesPeerHeader(raw, mosqueId: widget.mosqueId, userId: widget.userId, slot: slot)) continue;
+        final seed = await widget.crypto.readBleSeed();
+        if (seed != null && raw.startsWith('fa1b')) {
+          final sent = int.parse(raw.replaceAll('-', '').substring(4, 10), radix: 16);
+          var drift = (sent - slot) & 0xFFFFFF;
+          if (drift > 0x7FFFFF) drift -= 0x1000000;
+          final mine = await widget.crypto.generateRotatingBleUuid(
+              seedHex: seed,
+              mosqueId: widget.mosqueId,
+              userId: widget.userId,
+              unixSecondsUtc: (slot + drift) * BleTokenService.bleSlotSeconds);
+          if (raw == mine) continue;
+        }
+        if (!mounted || widget.showMine) return;
         _captured = true;
         widget.onScanned(CapturedBleSighting(
           ephemeralUuid: raw,
@@ -123,7 +136,8 @@ class _PeerQrRingState extends State<PeerQrRing> {
       child: AnimatedSwitcher(
         duration: Motion.of(context, Motion.fast),
         switchInCurve: Motion.enter,
-        transitionBuilder: (c, a) => FadeTransition(opacity: a, child: ScaleTransition(scale: Tween(begin: 0.9, end: 1.0).animate(a), child: c)),
+        transitionBuilder: (c, a) =>
+            FadeTransition(opacity: a, child: ScaleTransition(scale: Tween(begin: 0.9, end: 1.0).animate(a), child: c)),
         child: widget.showMine
             ? ColoredBox(
                 key: const ValueKey('mine'),
@@ -150,19 +164,23 @@ class _PeerQrRingState extends State<PeerQrRing> {
             : Stack(key: const ValueKey('scan'), fit: StackFit.expand, children: [
                 MobileScanner(onDetect: _onDetect),
                 if (_invalid)
-                  Align(alignment: const Alignment(0, 0.6), child: Semantics(
-                    liveRegion: true,
-                    child: Container(
-                      padding: const EdgeInsets.all(Gap.xs),
-                      decoration: BoxDecoration(color: p.surface, borderRadius: BorderRadius.circular(14)),
-                      child: Text('امسح رمزًا حديثًا من مسجدك', style: Theme.of(context).textTheme.labelSmall),
-                    ),
-                  )),
+                  Align(
+                      alignment: const Alignment(0, 0.6),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Container(
+                          padding: const EdgeInsets.all(Gap.xs),
+                          decoration: BoxDecoration(color: p.surface, borderRadius: BorderRadius.circular(14)),
+                          child: Text('امسح رمزًا حديثًا من مسجدك', style: Theme.of(context).textTheme.labelSmall),
+                        ),
+                      )),
                 Center(
                   child: FractionallySizedBox(
                     widthFactor: 0.5,
                     heightFactor: 0.5,
-                    child: DecoratedBox(decoration: ShapeDecoration(shape: continuous(Radii.tile, side: BorderSide(color: p.accent, width: 3)))),
+                    child: DecoratedBox(
+                        decoration:
+                            ShapeDecoration(shape: continuous(Radii.tile, side: BorderSide(color: p.accent, width: 3)))),
                   ),
                 ),
               ]),

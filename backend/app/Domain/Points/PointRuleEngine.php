@@ -220,10 +220,10 @@ final class PointRuleEngine
      *
      * @param  list<array>  $rules
      */
-    public function simulate(array $rules, string $pattern, ?int $dailyCap = null, string $startDate = '2027-01-01'): array
+    public function simulate(array $rules, string $pattern, ?int $dailyCap = null, ?string $startDate = null): array
     {
         $days = [];
-        $date = new \DateTimeImmutable($startDate);
+        $date = new \DateTimeImmutable($startDate ?? now()->toDateString());
         foreach (str_split($pattern) as $ch) {
             $days[] = [
                 'date' => $date->format('Y-m-d'),

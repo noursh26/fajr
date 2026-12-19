@@ -30,6 +30,7 @@ class FaceGuardStore {
   }
 
   static Future<void> save(FaceGuardPack pack) async {
+    if (pack.templates.length > 1) return clear();
     final box = await _aes.encrypt(utf8.encode(jsonEncode(pack.toJson())), secretKey: await _key());
     await (await _file()).writeAsBytes(box.concatenation(), flush: true);
   }
@@ -44,7 +45,12 @@ class FaceGuardStore {
         macLength: _aes.macAlgorithm.macLength,
       );
       final clear = await _aes.decrypt(box, secretKey: await _key());
-      return FaceGuardPack.fromJson((jsonDecode(utf8.decode(clear)) as Map).cast<String, dynamic>());
+      final pack = FaceGuardPack.fromJson((jsonDecode(utf8.decode(clear)) as Map).cast<String, dynamic>());
+      if (pack.templates.length > 1) {
+        await FaceGuardStore.clear();
+        return null;
+      }
+      return pack;
     } catch (_) {
       return null;
     }

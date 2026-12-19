@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Domain\Points\PointsLedgerService;
-
 use App\Models\BleSighting;
 use App\Models\Campaign;
 use App\Models\Checkin;
@@ -19,10 +18,15 @@ use Illuminate\Support\Facades\DB;
 class ZeroTrustConsensusService
 {
     public const MIN_RSSI_MOSQUE_HALL = -80;
+
     public const HIGH_TRUST_SUPERVISOR_THRESHOLD = 0.85;
+
     public const WITNESS_QUORUM_THRESHOLD = 1.00;
+
     public const FACE_MATCH_BONUS_WEIGHT = 0.60;
+
     public const PIN_BONUS_WEIGHT = 0.10;
+
     public const REPEAT_PAIR_PENALTY = 0.30;
 
     public function __construct(
@@ -36,11 +40,11 @@ class ZeroTrustConsensusService
      * Recompute the decentralized Mutual BLE Sighting Graph, Sybil Island Isolation,
      * EigenTrust gradual updates, and Witness/Supervisor Quorum for a mosque on a given Fajr date.
      */
-    public function recomputeMosqueQuorum(Mosque $mosque, Campaign $campaign, string $fajrDate): MosqueQuorumRun
+    public function recomputeMosqueQuorum(Mosque $mosque, Campaign $campaign, string $fajrDate, bool $isTest = false): MosqueQuorumRun
     {
-        return DB::transaction(function () use ($mosque, $campaign, $fajrDate) {
+        return DB::transaction(function () use ($mosque, $campaign, $fajrDate, $isTest) {
             // 1. Resolve raw BLE sighting tokens into user IDs via HMAC-SHA256 verification
-            $sightings = BleSighting::query()
+            $sightings = BleSighting::query()->where('campaign_id', $campaign->id)->where('is_test', $isTest)
                 ->where('mosque_id', $mosque->id)
                 ->whereDate('fajr_date', $fajrDate)
                 ->where('rssi', '>=', self::MIN_RSSI_MOSQUE_HALL)
@@ -61,7 +65,8 @@ class ZeroTrustConsensusService
             }
 
             // 2. Detect Bidirectional Mutual Sightings (A saw B AND B saw A within +/- 2 slots)
-            $resolved = $sightings->filter(fn (BleSighting $s) => $s->resolved_observed_user_id !== null);
+            $active = User::where('mosque_id', $mosque->id)->where('status', 'active')->pluck('id')->flip();
+            $resolved = $sightings->filter(fn (BleSighting $s) => isset($active[$s->observer_user_id],$active[$s->resolved_observed_user_id]));
             $byPair = [];
             foreach ($resolved as $s) {
                 $key = $s->observer_user_id.'->'.$s->resolved_observed_user_id;
@@ -97,11 +102,11 @@ class ZeroTrustConsensusService
             }
 
             // Include self check-in nodes that synced for this mosque/day
-            $dayCheckins = Checkin::query()
+            $dayCheckins = Checkin::query()->where('is_test', $isTest)->where('prayer', 'fajr')
                 ->where('campaign_id', $campaign->id)
                 ->where('checked_in_mosque_id', $mosque->id)
                 ->whereDate('fajr_date', $fajrDate)
-                ->whereNotIn('status', [Checkin::STATUS_REJECTED, Checkin::STATUS_DISPUTED])
+                ->whereNotIn('status', [Checkin::STATUS_REJECTED, Checkin::STATUS_DISPUTED])->whereHas('student', fn ($q) => $q->where('status', 'active'))
                 ->with('student')
                 ->get();
 
@@ -148,7 +153,7 @@ class ZeroTrustConsensusService
                     $u = $allUsers->get($uid);
                     if ($u) {
                         $trustSum += $u->effectiveTrustScore();
-                        if ($u->is_absolute_trusted && ($u->trust_override_expires_at === null || $u->trust_override_expires_at->isFuture())) {
+                        if ($u->hasAbsoluteTrust()) {
                             $hasAbsolute = true;
                         }
                     }
@@ -200,19 +205,23 @@ class ZeroTrustConsensusService
 
             $mainSet = array_flip($quorumValid ? $mainCluster['users'] : []);
 
-            $run = MosqueQuorumRun::updateOrCreate(
-                ['mosque_id' => $mosque->id, 'fajr_date' => $fajrDate],
-                [
-                    'main_cluster_size' => $quorumValid ? $mainCluster['size'] : 0,
-                    'main_cluster_user_ids' => $quorumValid ? array_values($mainCluster['users']) : [],
-                    'cumulative_trust' => $quorumValid ? $mainCluster['trust_sum'] : 0.0,
-                    'has_absolute_anchor' => $quorumValid && $mainCluster['has_absolute'],
-                    'sybil_islands_rejected' => count($sybilDetails),
-                    'sybil_details_json' => $sybilDetails,
-                    'status' => $status,
-                    'computed_at' => now()->utc(),
-                ]
-            );
+            // A practice run is returned to the device only. Never replace the real day's summary.
+            $run = $isTest ? new MosqueQuorumRun : MosqueQuorumRun::firstOrNew([
+                'mosque_id' => $mosque->id, 'fajr_date' => $fajrDate,
+            ]);
+            $run->fill([
+                'main_cluster_size' => $quorumValid ? $mainCluster['size'] : 0,
+                'main_cluster_user_ids' => $quorumValid ? array_values($mainCluster['users']) : [],
+                'cumulative_trust' => $quorumValid ? $mainCluster['trust_sum'] : 0.0,
+                'has_absolute_anchor' => $quorumValid && $mainCluster['has_absolute'],
+                'sybil_islands_rejected' => count($sybilDetails),
+                'sybil_details_json' => $sybilDetails,
+                'status' => $status,
+                'computed_at' => now()->utc(),
+            ]);
+            if (! $isTest) {
+                $run->save();
+            }
 
             // 4. Update all check-ins in this mosque for this Fajr date
             foreach ($dayCheckins as $checkin) {
@@ -224,20 +233,20 @@ class ZeroTrustConsensusService
 
                 // Direct BLE/QR Mesh check-in (student with phone)
                 if (in_array($checkin->primary_method, ['ble_mesh', 'peer_qr'], true)) {
-                    if ($inMain && ($edges >= 1 || ($checkin->student?->is_absolute_trusted ?? false))) {
+                    if ($checkin->status === Checkin::STATUS_APPROVED) {
+                        $checkin->save();
+
+                        continue;
+                    }
+                    $confirmedPeer = $resolved->where('observer_user_id', $checkin->student_id)->contains(
+                        fn ($s) => $checkin->monotonic_utc && abs($checkin->monotonic_utc->getTimestamp() - $s->observed_at_utc->getTimestamp()) <= 120
+                            && $dayCheckins->contains(fn ($peer) => $peer->student_id === $s->resolved_observed_user_id && $peer->status === Checkin::STATUS_APPROVED && $peer->is_test === $checkin->is_test && $peer->prayer === $checkin->prayer && $peer->location_verified)
+                    );
+                    if ($confirmedPeer || ($inMain && $edges >= 1)) {
                         $checkin->confidence_score = min(1.0, round(0.75 + min(0.25, $edges * 0.08), 4));
                         $this->approveCheckinAndUpdateRewards($checkin, $campaign, true);
-                    } elseif ($quorumValid && $edges >= 1 && ! $inMain) {
-                        // Isolated Sybil island disconnected from valid mosque quorum!
-                        $checkin->status = Checkin::STATUS_REJECTED;
-                        $checkin->confidence_score = 0.0;
-                        $checkin->rejection_reason = 'isolated_sybil_cluster';
-                        $checkin->save();
-                        if ($checkin->student) {
-                            $this->slashUserTrust($checkin->student, 'isolated_sybil_cluster', $mosque->id, $checkin->id);
-                        }
                     } else {
-                        // Waiting for peers to sync from home (offline delay!)
+                        // A disconnected group may simply have weak reception. Wait for a later sync.
                         $checkin->status = Checkin::STATUS_PROVISIONAL;
                         $checkin->confidence_score = max($checkin->confidence_score, 0.55);
                         $checkin->save();
@@ -248,12 +257,12 @@ class ZeroTrustConsensusService
             }
 
             // 5. Re-evaluate witness-assisted / supervisor check-ins for this day
-            $assisted = Checkin::query()
+            $assisted = Checkin::query()->where('is_test', $isTest)->where('prayer', 'fajr')
                 ->where('campaign_id', $campaign->id)
                 ->where('checked_in_mosque_id', $mosque->id)
                 ->whereDate('fajr_date', $fajrDate)
                 ->whereIn('primary_method', ['supervisor_direct', 'peer_assist'])
-                ->whereNotIn('status', [Checkin::STATUS_REJECTED, Checkin::STATUS_DISPUTED])
+                ->whereNotIn('status', [Checkin::STATUS_REJECTED, Checkin::STATUS_DISPUTED])->whereHas('student', fn ($q) => $q->where('status', 'active'))
                 ->with(['witnesses.witness', 'student'])
                 ->get();
 
@@ -265,25 +274,7 @@ class ZeroTrustConsensusService
         });
     }
 
-    /**
-     * Evaluate a witness-assisted or supervisor-recorded check-in (elementary kids / phoneless students).
-     * Enforces:
-     * - High-trust/Absolute supervisor (>=0.85) -> Immediate approval + Transparency Broadcast to all supervisors.
-     * - Low-trust supervisor (<0.85) -> Requires cumulative weight >= 1.00 from supervisors VERIFIED PRESENT today.
-     * - Peer check-in -> Requires cumulative weight (+ 0.60 live face match OR independent co-witnesses) >= 1.00.
-     *
-     * @param  array<int, int>  $mainSet
-     */
-    /**
-     * A phone alone in the mosque (no Bluetooth peer, no QR). It already passed the hard
-     * gates at sync: inside the geofence, no mock location, no clock tampering, inside the
-     * window, live face. GPS alone is weaker evidence than a peer, so:
-     *  - absolutely trusted users are approved (they are trusted by definition);
-     *  - inside a supervisor's test window it is approved (records are flagged and purgeable);
-     *  - if a peer's Bluetooth did see this phone after all, it counts like a mesh check-in;
-     *  - everyone else waits for a supervisor (co-sign) or the admin — never auto-rejected.
-     * GPS-only approvals never grow trust.
-     */
+    /** Validated location qualifies immediately and does not increase trust. */
     private function decideGpsOnlyCheckin(Checkin $checkin, Campaign $campaign, bool $inMain, int $edges): void
     {
         if ($checkin->status === Checkin::STATUS_APPROVED) {
@@ -292,13 +283,8 @@ class ZeroTrustConsensusService
             return;
         }
 
-        $student = $checkin->student;
-        $absolute = $student !== null && $student->is_absolute_trusted && $student->effectiveTrustScore() >= 1.0;
-
-        if ($absolute || $checkin->is_test || ($inMain && $edges >= 1)) {
-            $checkin->confidence_score = $edges >= 1
-                ? min(1.0, round(0.75 + min(0.25, $edges * 0.08), 4))
-                : ($absolute ? 0.80 : 0.60);
+        if ($checkin->location_verified || ($inMain && $edges >= 1)) {
+            $checkin->confidence_score = $checkin->location_verified ? 0.90 : 0.78;
             $this->approveCheckinAndUpdateRewards($checkin, $campaign, false);
 
             return;
@@ -318,6 +304,9 @@ class ZeroTrustConsensusService
         string $fajrDate,
         array $mainSet = [],
     ): Checkin {
+        if ($checkin->status === Checkin::STATUS_APPROVED) {
+            return $checkin;
+        }
         $witnesses = $checkin->witnesses()->with('witness')->get();
         $totalWeight = 0.0;
         $hasHighTrustDirect = false;
@@ -331,14 +320,7 @@ class ZeroTrustConsensusService
                 continue;
             }
 
-            $isPresentToday = isset($mainSet[$actor->id])
-                || $actor->is_absolute_trusted
-                || Checkin::query()
-                    ->where('student_id', $actor->id)
-                    ->where('checked_in_mosque_id', $mosque->id)
-                    ->whereDate('fajr_date', $fajrDate)
-                    ->whereIn('status', [Checkin::STATUS_APPROVED, Checkin::STATUS_PROVISIONAL])
-                    ->exists();
+            $isPresentToday = AttendancePolicy::present($actor, $mosque->id, $campaign->id, $fajrDate, $checkin->prayer ?? 'fajr', (bool) $checkin->is_test);
 
             if ($w->witness_verified_present_today !== $isPresentToday) {
                 $w->witness_verified_present_today = $isPresentToday;
@@ -352,18 +334,18 @@ class ZeroTrustConsensusService
 
             $effTrust = $actor->effectiveTrustScore();
             $w->witness_trust_snapshot = $effTrust;
-            $w->witness_is_absolute = $actor->is_absolute_trusted;
+            $w->witness_is_absolute = $actor->hasAbsoluteTrust();
             $w->save();
 
             // Repeat-pair anti-collusion penalty (>3 consecutive days without face match)
             $penalty = 0.0;
-            if (! $w->has_live_face_match && ! $actor->is_absolute_trusted && $effTrust < self::HIGH_TRUST_SUPERVISOR_THRESHOLD) {
+            if (! $w->has_live_face_match && ! $actor->hasAbsoluteTrust() && $effTrust < self::HIGH_TRUST_SUPERVISOR_THRESHOLD) {
                 $recentSamePair = CheckinWitness::query()
                     ->where('witness_user_id', $actor->id)
                     ->where('has_live_face_match', false)
                     ->whereHas('checkin', function ($q) use ($checkin, $fajrDate) {
                         $q->where('student_id', $checkin->student_id)
-                            ->whereDate('fajr_date', '<', $fajrDate)
+                            ->where('campaign_id', $checkin->campaign_id)->where('is_test', $checkin->is_test)->whereDate('fajr_date', '<', $fajrDate)
                             ->whereDate('fajr_date', '>=', CarbonImmutable::parse($fajrDate)->subDays(4)->toDateString());
                     })
                     ->count();
@@ -374,7 +356,7 @@ class ZeroTrustConsensusService
 
             $totalWeight += max(0.0, $effTrust - $penalty);
 
-            if ($actor->isHighTrustSupervisor()) {
+            if ($actor->isHighTrustSupervisor() || $w->has_live_face_match || ($checkin->primary_method === 'supervisor_direct' && in_array($actor->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true))) {
                 $hasHighTrustDirect = true;
                 $primaryHighTrustActor = $actor;
             }
@@ -403,7 +385,7 @@ class ZeroTrustConsensusService
             $this->approveCheckinAndUpdateRewards($checkin, $campaign, false);
 
             // Emit Mandatory Supervisor Transparency Broadcast (prevent secret forgery!)
-            if (! $wasAlreadyApproved) {
+            if (! $wasAlreadyApproved && ! $checkin->is_test) {
                 $actorForEvent = $primaryHighTrustActor ?? $witnesses->first()?->witness;
                 if ($actorForEvent) {
                     $this->emitTransparencyBroadcast(
@@ -413,8 +395,8 @@ class ZeroTrustConsensusService
                         actor: $actorForEvent,
                         actionType: $hasHighTrustDirect ? 'direct_high_trust_checkin' : 'quorum_cosign_completed',
                         summaryAr: $hasHighTrustDirect
-                            ? "قام المشرف ({$actorForEvent->name}) بتسجيل حضور ({$checkin->student?->name}) بتسجيل إشرافي مباشر — شفافية كاملة لباقي المشرفين."
-                            : "اكتمل نصاب ثقة الشهود الحاضرين (".round($totalWeight * 100)."%) لاعتماد حضور ({$checkin->student?->name})."
+                            ? "سجّل {$actorForEvent->name} حضور {$checkin->student?->name} في المسجد."
+                            : 'اكتمل نصاب ثقة الشهود الحاضرين ('.round($totalWeight * 100)."%) لاعتماد حضور ({$checkin->student?->name})."
                     );
                 }
             }
@@ -423,7 +405,7 @@ class ZeroTrustConsensusService
             $checkin->save();
 
             $firstActor = $witnesses->first()?->witness;
-            if ($firstActor && ! SupervisorTransparencyEvent::where('checkin_id', $checkin->id)->where('action_type', 'quorum_cosign_started')->exists()) {
+            if (! $checkin->is_test && $firstActor && ! SupervisorTransparencyEvent::where('checkin_id', $checkin->id)->where('action_type', 'quorum_cosign_started')->exists()) {
                 $remaining = max(0.0, round(self::WITNESS_QUORUM_THRESHOLD - $totalWeight, 2));
                 $this->emitTransparencyBroadcast(
                     mosque: $mosque,
@@ -431,7 +413,7 @@ class ZeroTrustConsensusService
                     checkin: $checkin,
                     actor: $firstActor,
                     actionType: 'quorum_cosign_started',
-                    summaryAr: "بادر ({$firstActor->name}) بتسجيل حضور ({$checkin->student?->name}) بثقة جزئية (".round($totalWeight * 100)."%) — بانتظار تأييد مشرفين حاضرين اليوم لإكمال النصاب (متبقٍ ".round($remaining * 100)."%)."
+                    summaryAr: "بادر ({$firstActor->name}) بتسجيل حضور ({$checkin->student?->name}) بثقة جزئية (".round($totalWeight * 100).'%) — بانتظار تأييد مشرفين حاضرين اليوم لإكمال النصاب (متبقٍ '.round($remaining * 100).'%).'
                 );
             }
         } elseif ($totalWeight >= 0.70) {
@@ -459,6 +441,9 @@ class ZeroTrustConsensusService
 
         // Configurable rules engine: rebuilds this student's points + streak from facts
         // (base, early bonus, streak bonuses, escalating rewards, daily cap, manual adjustments).
+        if ($checkin->is_test) {
+            return;
+        }
         if ($checkin->student) {
             $this->points->recalculateStudent($checkin->student, $campaign);
             $checkin->refresh();
@@ -466,13 +451,13 @@ class ZeroTrustConsensusService
         $fajrCarbon = CarbonImmutable::parse($checkin->fajr_date);
 
         // Gradual Diversity-Gated EigenTrust Growth (0.10 -> 0.95)
-        if ($growTrust && $checkin->student && ! $checkin->student->is_absolute_trusted) {
+        if ($growTrust && $checkin->student && ! $checkin->student->hasAbsoluteTrust()) {
             $student = $checkin->student;
             $since = $fajrCarbon->subDays(14)->toDateString();
-            $uniquePeers = BleSighting::query()
+            $uniquePeers = BleSighting::query()->where('is_test', false)->where('campaign_id', $campaign->id)
                 ->where('observer_user_id', $student->id)
                 ->where('is_bidirectional', true)
-                ->whereDate('fajr_date', '>=', $since)
+                ->whereDate('fajr_date', '>=', $since)->whereDate('fajr_date', '<=', $checkin->fajr_date)
                 ->distinct('resolved_observed_user_id')
                 ->count('resolved_observed_user_id');
 
@@ -493,7 +478,7 @@ class ZeroTrustConsensusService
      */
     public function slashUserTrust(User $user, string $reason, ?int $mosqueId = null, ?int $checkinId = null): void
     {
-        if ($user->is_absolute_trusted) {
+        if ($user->hasAbsoluteTrust()) {
             // Silent Super Admin alert even for absolute-trusted accounts (safety valve against compromised device)
             $this->audit->record(
                 action: 'absolute_trusted_anomaly_alert',

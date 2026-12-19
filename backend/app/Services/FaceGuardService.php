@@ -26,9 +26,7 @@ class FaceGuardService
     /** How long a phone may use a pack offline before it must refresh it. */
     public const VALID_HOURS = 36;
 
-    public function __construct(private readonly CryptoEnvelopeService $crypto)
-    {
-    }
+    public function __construct(private readonly CryptoEnvelopeService $crypto) {}
 
     /** Raw 32-byte key for one mosque and one local day. */
     public function dayKey(Mosque $mosque, string $day): string
@@ -42,13 +40,13 @@ class FaceGuardService
      *
      * @return array<string, mixed>
      */
-    public function packFor(Mosque $mosque): array
+    public function packFor(Mosque $mosque, int $ownerId): array
     {
         $day = CarbonImmutable::now($mosque->timezone ?: 'Asia/Amman')->toDateString();
         $key = $this->dayKey($mosque, $day);
 
         $members = User::query()
-            ->where('mosque_id', $mosque->id)
+            ->whereKey($ownerId)->where('mosque_id', $mosque->id)
             ->where('status', 'active')
             ->with('biometric')
             ->whereHas('biometric')

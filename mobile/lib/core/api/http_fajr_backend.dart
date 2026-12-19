@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:io' show Platform;
 
 import 'package:dio/dio.dart';
@@ -64,7 +65,8 @@ class HttpFajrBackend implements FajrBackend {
   Future<String> _deviceUid() async {
     final existing = await _storage.read(key: _deviceUidKey);
     if (existing != null && existing.isNotEmpty) return existing;
-    final uid = 'dev_${DateTime.now().microsecondsSinceEpoch}';
+    final random = Random.secure();
+    final uid = base64UrlEncode(List.generate(24, (_) => random.nextInt(256)));
     await _storage.write(key: _deviceUidKey, value: uid);
     return uid;
   }
@@ -77,7 +79,8 @@ class HttpFajrBackend implements FajrBackend {
       };
 
   /// Runs a request and converts server/network errors to a friendly [BackendException].
-  Future<T> _guard<T>(Future<T> Function() run, {String fallback = 'تعذّر الاتصال بالخادم — تحقق من الإنترنت وحاول مجدداً.'}) async {
+  Future<T> _guard<T>(Future<T> Function() run,
+      {String fallback = 'تعذّر الاتصال بالخادم — تحقق من الإنترنت وحاول مجدداً.'}) async {
     try {
       return await run();
     } on BackendException {
@@ -103,6 +106,7 @@ class HttpFajrBackend implements FajrBackend {
 
   /// Common post-auth handling: store token, BLE seed, clock anchor, offline pack → session.
   Future<UserSession> _completeAuth(Map<String, dynamic> data, {FaceCapture? ownFace}) async {
+    unawaited(_retryRevocations());
     final token = data['token'] as String;
     final user = (data['user'] as Map).cast<String, dynamic>();
     _setToken(token, (user['id'] as num).toInt());
@@ -162,6 +166,7 @@ class HttpFajrBackend implements FajrBackend {
           'pin': r.pin,
           'mosque_id': r.mosqueId,
           'age_group': r.ageGroup,
+          if (r.isMinor) 'guardian_consent': true,
           if (r.isMinor) 'guardian_name': r.guardianName?.trim(),
           if (r.guardianPhone != null && r.guardianPhone!.trim().isNotEmpty) 'guardian_phone': r.guardianPhone!.trim(),
           if (r.guardianFace != null) 'guardian_face_embedding': r.guardianFace!.embedding,
@@ -199,6 +204,7 @@ class HttpFajrBackend implements FajrBackend {
 
   @override
   Future<UserSession?> restoreSession() async {
+    unawaited(_retryRevocations());
     try {
       final raw = await _storage.read(key: _sessionKey);
       if (raw == null) return null;
@@ -216,6 +222,7 @@ class HttpFajrBackend implements FajrBackend {
         void ensureCurrent() {
           if (_session?.token != session.token) throw const BackendException('انتهت الجلسة.');
         }
+
         ensureCurrent();
         final res = await _dio.get('/bootstrap/offline-pack');
         final data = (res.data as Map).cast<String, dynamic>();
@@ -260,6 +267,8 @@ class HttpFajrBackend implements FajrBackend {
             userId: session.userId,
             server: t is Map
                 ? SyncedSelfCheckinOutcome(
+                    campaignId: t['campaign_id'] as int?,
+                    isTest: t['is_test'] == true,
                     fajrDate: '${t['fajr_date']}',
                     status: '${t['status']}',
                     rejectionReason: t['rejection_reason'] as String?,
@@ -295,11 +304,6 @@ class HttpFajrBackend implements FajrBackend {
     if (content['fajr_schedule_30d'] is List) {
       await _storage.write(key: _scheduleKey, value: jsonEncode(content['fajr_schedule_30d']));
     }
-    if (content['mosque_roster'] is List) {
-      await _outbox.mergeRelayedRoster((content['mosque_roster'] as List)
-          .map((e) => OfflineRosterStudent.fromJson((e as Map).cast<String, dynamic>()))
-          .toList());
-    }
   }
 
   @override
@@ -307,17 +311,31 @@ class HttpFajrBackend implements FajrBackend {
     try {
       final raw = await _storage.read(key: _scheduleKey);
       if (raw == null) return const [];
-      return (jsonDecode(raw) as List)
-          .map((e) => FajrDayWindow.fromJson((e as Map).cast<String, dynamic>()))
-          .toList();
+      return (jsonDecode(raw) as List).map((e) => FajrDayWindow.fromJson((e as Map).cast<String, dynamic>())).toList();
     } catch (_) {
       return const [];
     }
   }
 
+  static const _pendingRevocation = 'fajr_pending_revocation_';
+
+  Future<void> _retryRevocations() async {
+    try {
+      final keys = await _storage.readAll();
+      for (final entry in keys.entries.where((e) => e.key.startsWith(_pendingRevocation))) {
+        await _revoke(entry.value);
+      }
+    } catch (_) {}
+  }
+
+  String _revocationKey(String token) => '$_pendingRevocation${token.split('|').first}';
+
   Future<void> _revoke(String token) async {
     try {
       await _dio.post('/auth/logout', options: Options(headers: {'Authorization': 'Bearer $token'}));
+      await _storage.delete(key: _revocationKey(token));
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) await _storage.delete(key: _revocationKey(token));
     } catch (_) {
       // Offline logout must still remove access on this phone.
     }
@@ -326,7 +344,12 @@ class HttpFajrBackend implements FajrBackend {
   @override
   Future<void> logout() async {
     final token = _session?.token;
-    if (token != null) unawaited(_revoke(token));
+    if (token != null) {
+      try {
+        await _storage.write(key: _revocationKey(token), value: token);
+      } catch (_) {}
+      unawaited(_revoke(token));
+    }
     await _clearSession();
   }
 
@@ -335,9 +358,15 @@ class HttpFajrBackend implements FajrBackend {
     _dio.options.headers.remove('Authorization');
     _outbox.clearAuthToken();
     await Future.wait([
-      for (final key in [_sessionKey, _scheduleKey, 'fajr_mosque_offset_minutes',
-        'fajr_today_checkin_state', 'fajr_last_self_checkin_day',
-        for (final section in _sections) 'fajr_last_$section']) _storage.delete(key: key),
+      for (final key in [
+        _sessionKey,
+        _scheduleKey,
+        'fajr_mosque_offset_minutes',
+        'fajr_today_checkin_state',
+        'fajr_last_self_checkin_day',
+        for (final section in _sections) 'fajr_last_$section'
+      ])
+        _storage.delete(key: key),
       MosqueFence.clear(),
       _crypto.clearAccountData(),
       _outbox.clearLocalData(deletedOwner: deletedOwner),
@@ -363,7 +392,9 @@ class HttpFajrBackend implements FajrBackend {
       });
 
   @override
-  Future<String> registerPasskey({required String challenge, required String publicKeyB64, required String signatureB64, required String label}) => _guard(() async {
+  Future<String> registerPasskey(
+          {required String challenge, required String publicKeyB64, required String signatureB64, required String label}) =>
+      _guard(() async {
         final res = await _dio.post('/auth/passkeys', data: {
           'challenge': challenge,
           'public_key_ed25519': publicKeyB64,
@@ -381,7 +412,8 @@ class HttpFajrBackend implements FajrBackend {
       });
 
   @override
-  Future<UserSession> passkeyLogin({required String credentialId, required String challenge, required String signatureB64}) => _guard(() async {
+  Future<UserSession> passkeyLogin({required String credentialId, required String challenge, required String signatureB64}) =>
+      _guard(() async {
         final res = await _dio.post('/auth/passkey/login', data: {
           'credential_id': credentialId,
           'challenge': challenge,
@@ -414,11 +446,13 @@ class HttpFajrBackend implements FajrBackend {
   Future<void> _remember(String section, UserSession? owner, Object data) async {
     if (owner == null || _session?.token != owner.token || !_sections.contains(section)) return;
     try {
-      await _storage.write(key: 'fajr_last_$section', value: jsonEncode({
-        'user': owner.userId,
-        'mosque': owner.mosqueId,
-        'data': data,
-      }));
+      await _storage.write(
+          key: 'fajr_last_$section',
+          value: jsonEncode({
+            'user': owner.userId,
+            'mosque': owner.mosqueId,
+            'data': data,
+          }));
     } catch (_) {
       // A full cache must not turn a successful request into a network failure.
     }
@@ -439,8 +473,8 @@ class HttpFajrBackend implements FajrBackend {
   }
 
   @override
-  Future<PointsSummary?> cachedMyPoints() => _snapshot('points', (data, _) =>
-      PointsSummary.fromJson({...Map<String, dynamic>.from(data), 'attended_today': false}));
+  Future<PointsSummary?> cachedMyPoints() =>
+      _snapshot('points', (data, _) => PointsSummary.fromJson({...Map<String, dynamic>.from(data), 'attended_today': false}));
 
   @override
   Future<PointsSummary> fetchMyPoints() => _guard(() async {
@@ -452,8 +486,8 @@ class HttpFajrBackend implements FajrBackend {
         return points;
       });
 
-  static List<LeaderEntry> _leaders(dynamic entries, int? myId) => (entries as List)
-      .map((e) => LeaderEntry.fromJson((e as Map).cast<String, dynamic>(), myId: myId)).toList();
+  static List<LeaderEntry> _leaders(dynamic entries, int? myId) =>
+      (entries as List).map((e) => LeaderEntry.fromJson((e as Map).cast<String, dynamic>(), myId: myId)).toList();
 
   @override
   Future<List<LeaderEntry>?> cachedLeaderboard(String scope) => _snapshot(scope, _leaders);
@@ -466,10 +500,15 @@ class HttpFajrBackend implements FajrBackend {
         final list = _leaders(entries, owner?.userId);
         // Keep only the information shown on the leaderboard.
         await _remember(scope, owner, [
-          for (final e in list) {
-            'rank': e.rank, 'name': e.name, 'city': e.subtitle, 'points': e.points,
-            'current_streak': e.streak, if (e.isMe) 'student_id': owner?.userId,
-          }
+          for (final e in list)
+            {
+              'rank': e.rank,
+              'name': e.name,
+              'city': e.subtitle,
+              'points': e.points,
+              'current_streak': e.streak,
+              if (e.isMe) 'student_id': owner?.userId,
+            }
         ]);
         return list;
       });
@@ -481,8 +520,10 @@ class HttpFajrBackend implements FajrBackend {
       }));
 
   @override
-  Future<void> enrollFace(FaceCapture face) => _guard(() async {
+  Future<void> enrollFace(FaceCapture face, {required String pin}) => _guard(() async {
         await _dio.post('/auth/biometric/enroll', data: {
+          'pin': pin,
+          'liveness_score': face.livenessScore,
           'centroid_vector': face.embedding,
           'enrolled_samples': 3,
           'model_version': face.modelVersion,
@@ -522,36 +563,5 @@ class HttpFajrBackend implements FajrBackend {
             );
           }).toList(),
         );
-      });
-
-  @override
-  Future<void> coSign(int checkinId) => _guard(() => _dio.post('/supervisor/co-sign', data: {'checkin_id': checkinId}));
-
-  @override
-  Future<void> dispute(int eventId, String reason) =>
-      _guard(() => _dio.post('/supervisor/dispute', data: {'transparency_event_id': eventId, 'reason': reason}));
-
-  @override
-  Future<PointsRoster> fetchPointsRoster() => _guard(() async {
-        final res = await _dio.get('/supervisor/points/roster');
-        final data = (res.data as Map).cast<String, dynamic>();
-        return PointsRoster(
-          maxPerAction: (data['max_per_action'] as num?)?.toInt() ?? 50,
-          categories: (data['categories'] as List? ?? const []).map((c) => ((c as Map)['key'] as String, c['label'] as String)).toList(),
-          students: (data['students'] as List? ?? const []).map((s) => RosterStudent.fromJson((s as Map).cast<String, dynamic>())).toList(),
-        );
-      });
-
-  @override
-  Future<List<(int, int)>> adjustPoints({required List<int> studentIds, required int points, required String category, required String reason}) => _guard(() async {
-        final res = await _dio.post('/supervisor/points/adjust', data: {
-          'student_ids': studentIds,
-          'points': points,
-          'category': category,
-          'reason': reason,
-        });
-        return ((res.data as Map)['totals'] as List? ?? const [])
-            .map((t) => (((t as Map)['student_id'] as num).toInt(), (t['total_points'] as num).toInt()))
-            .toList();
       });
 }

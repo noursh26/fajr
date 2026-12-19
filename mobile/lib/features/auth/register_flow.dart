@@ -17,8 +17,8 @@ import 'login_screen.dart' show FajrBackButton;
 enum RegStep { name, age, mosque, pin, pinConfirm, face, guardian, review }
 
 const ageGroups = [
-  ('child', 'أقل من 12 سنة', 'المرحلة الابتدائية', Icons.child_care_rounded),
-  ('middle', 'من 12 إلى 14 سنة', 'المرحلة الإعدادية', Icons.school_rounded),
+  ('child', '10 سنوات أو أقل', 'المرحلة الابتدائية', Icons.child_care_rounded),
+  ('middle', 'من 11 إلى 14 سنة', 'المرحلة الإعدادية', Icons.school_rounded),
   ('high', 'من 15 إلى 17 سنة', 'المرحلة الثانوية', Icons.auto_stories_rounded),
   ('adult', '18 سنة فأكثر', 'شاب أو رجل', Icons.person_rounded),
 ];
@@ -64,6 +64,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
   int _submitShake = 0;
   String? _fieldError;
 
+  bool _guardianConsent = false;
+  bool get _needsGuardianFace => _ageGroup == 'child';
   bool get _isMinor => _ageGroup != null && _ageGroup != 'adult';
 
   List<RegStep> get _steps => [
@@ -145,7 +147,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
         return _face == null ? 'سجّل وجهك أولاً' : null;
       case RegStep.guardian:
         if (_guardianName.text.trim().length < 3) return 'اكتب اسم ولي الأمر';
-        if (_guardianFace == null) return 'يلزم مسح وجه ولي الأمر';
+        if (!_guardianConsent) return 'يلزم تأكيد موافقة ولي الأمر';
+        if (_needsGuardianFace && _guardianFace == null) return 'يلزم مسح وجه ولي الأمر';
         return null;
       case RegStep.review:
         return null;
@@ -223,7 +226,7 @@ class _RegisterFlowState extends State<RegisterFlow> {
         face: _face!,
         guardianName: _isMinor ? _guardianName.text.trim() : null,
         guardianPhone: _isMinor ? _guardianPhone.text.trim() : null,
-        guardianFace: _isMinor ? _guardianFace : null,
+        guardianFace: _needsGuardianFace ? _guardianFace : null,
       ));
       await services.checkin.saveOwnFace(_face!, userId: session.userId);
       HapticFeedback.heavyImpact();
@@ -231,7 +234,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
       await Navigator.of(context).pushReplacement(PageRouteBuilder(
         transitionDuration: Motion.of(context, const Duration(milliseconds: 500)),
         pageBuilder: (_, __, ___) => RegistrationSuccess(session: session),
-        transitionsBuilder: (_, a, __, c) => FadeTransition(opacity: CurvedAnimation(parent: a, curve: Motion.enter), child: c),
+        transitionsBuilder: (_, a, __, c) =>
+            FadeTransition(opacity: CurvedAnimation(parent: a, curve: Motion.enter), child: c),
       ));
     } on BackendException catch (e) {
       HapticFeedback.heavyImpact();
@@ -263,7 +267,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
             children: [
               Text('اسم المستخدم', style: Theme.of(ctx).textTheme.headlineSmall),
               const SizedBox(height: Gap.xs),
-              Text('أحرف إنجليزية صغيرة وأرقام ونقطة فقط. ستستخدمه لتسجيل الدخول.', style: Theme.of(ctx).textTheme.bodyMedium),
+              Text('أحرف إنجليزية صغيرة وأرقام ونقطة فقط. ستستخدمه لتسجيل الدخول.',
+                  style: Theme.of(ctx).textTheme.bodyMedium),
               const SizedBox(height: Gap.lg),
               FajrTextField(
                 controller: ctrl,
@@ -272,7 +277,10 @@ class _RegisterFlowState extends State<RegisterFlow> {
                 icon: Icons.alternate_email_rounded,
                 textDirection: TextDirection.ltr,
                 keyboardType: TextInputType.visiblePassword,
-                inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9._]')), LengthLimitingTextInputFormatter(40)],
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9._]')),
+                  LengthLimitingTextInputFormatter(40)
+                ],
                 error: error,
               ),
               const SizedBox(height: Gap.lg),
@@ -345,8 +353,10 @@ class _RegisterFlowState extends State<RegisterFlow> {
                   children: [
                     FajrBackButton(onPressed: _back),
                     const SizedBox(width: Gap.sm),
-                    Expanded(child: Semantics(
-                      label: 'إنشاء حساب', value: 'الخطوة ${_index + 1} من ${steps.length}',
+                    Expanded(
+                        child: Semantics(
+                      label: 'إنشاء حساب',
+                      value: 'الخطوة ${_index + 1} من ${steps.length}',
                       child: _ProgressBar(value: (_index + 1) / steps.length),
                     )),
                     const SizedBox(width: Gap.sm),
@@ -365,7 +375,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
                     final dx = (_forward ? -1 : 1) * (incoming ? 0.12 : -0.12);
                     return FadeTransition(
                       opacity: a,
-                      child: SlideTransition(position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(a), child: child),
+                      child:
+                          SlideTransition(position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(a), child: child),
                     );
                   },
                   child: KeyedSubtree(key: ValueKey(_step), child: _stepBody(context)),
@@ -416,7 +427,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
               child: Row(children: [
                 Icon(Icons.error_rounded, color: p.danger, size: 18),
                 const SizedBox(width: 6),
-                Expanded(child: Text(_fieldError!, style: TextStyle(color: p.danger, fontWeight: FontWeight.w700, fontSize: 14))),
+                Expanded(
+                    child: Text(_fieldError!, style: TextStyle(color: p.danger, fontWeight: FontWeight.w700, fontSize: 14))),
               ]),
             ),
     );
@@ -494,6 +506,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
                   icon: ageGroups[i].$4,
                   selected: _ageGroup == ageGroups[i].$1,
                   onTap: () => setState(() {
+                    _guardianConsent = false;
+                    _guardianFace = null;
                     _ageGroup = ageGroups[i].$1;
                     _fieldError = null;
                   }),
@@ -505,17 +519,28 @@ class _RegisterFlowState extends State<RegisterFlow> {
 
       case RegStep.mosque:
         final q = _mosqueSearch.text.trim();
-        final list = (_mosques ?? const <MosqueOption>[]).where((m) => q.isEmpty || m.name.contains(q) || m.city.contains(q)).toList();
+        final list =
+            (_mosques ?? const <MosqueOption>[]).where((m) => q.isEmpty || m.name.contains(q) || m.city.contains(q)).toList();
         return ListView(padding: pad, children: [
           _header('في أي مسجد تصلّي الفجر؟', 'ستظهر نقاطك وترتيبك ضمن هذا المسجد.'),
           if ((_mosques?.length ?? 0) > 6) ...[
-            FajrTextField(controller: _mosqueSearch, label: 'بحث', hint: 'اسم المسجد أو المدينة', icon: Icons.search_rounded, onChanged: (_) => setState(() {})),
+            FajrTextField(
+                controller: _mosqueSearch,
+                label: 'بحث',
+                hint: 'اسم المسجد أو المدينة',
+                icon: Icons.search_rounded,
+                onChanged: (_) => setState(() {})),
             const SizedBox(height: Gap.md),
           ],
           if (_mosques == null && _mosquesError == null)
             const Padding(padding: EdgeInsets.all(Gap.xl), child: Center(child: CircularProgressIndicator.adaptive())),
           if (_mosquesError != null)
-            EmptyState(icon: Icons.wifi_off_rounded, title: 'تعذّر تحميل المساجد', message: _mosquesError!, actionLabel: 'إعادة المحاولة', onAction: _loadMosques),
+            EmptyState(
+                icon: Icons.wifi_off_rounded,
+                title: 'تعذّر تحميل المساجد',
+                message: _mosquesError!,
+                actionLabel: 'إعادة المحاولة',
+                onAction: _loadMosques),
           for (var i = 0; i < list.length; i++)
             FadeSlideIn(
               index: i + 2,
@@ -543,7 +568,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
         return Padding(
           padding: pad,
           child: Column(children: [
-            _header(confirm ? 'أعد إدخال الرمز' : 'اختر رمزاً سرياً', confirm ? 'للتأكد من أنك تتذكره.' : '4 أرقام تستخدمها لتسجيل الدخول. لا تشاركها مع أحد.'),
+            _header(confirm ? 'أعد إدخال الرمز' : 'اختر رمزاً سرياً',
+                confirm ? 'للتأكد من أنك تتذكره.' : '4 أرقام تستخدمها لتسجيل الدخول. لا تشاركها مع أحد.'),
             const Spacer(),
             PinPad(
               value: value,
@@ -580,7 +606,9 @@ class _RegisterFlowState extends State<RegisterFlow> {
             child: Row(children: [
               Icon(Icons.lock_rounded, size: 16, color: p.secondaryLabel),
               const SizedBox(width: 6),
-              Expanded(child: Text('لا نحفظ أي صورة. نحوّل ملامحك إلى أرقام مشفّرة لا يمكن إعادة بناء الوجه منها.', style: t.bodySmall)),
+              Expanded(
+                  child: Text('لا نحفظ أي صورة. نحوّل ملامحك إلى أرقام مشفّرة لا يمكن إعادة بناء الوجه منها.',
+                      style: t.bodySmall)),
             ]),
           ),
           _errorLine(),
@@ -588,8 +616,13 @@ class _RegisterFlowState extends State<RegisterFlow> {
 
       case RegStep.guardian:
         return ListView(padding: pad, children: [
-          _header('موافقة ولي الأمر', 'لأنك دون 18 سنة، نحتاج حضور ولي أمرك ومسح وجهه للموافقة على الحساب.'),
-          FajrTextField(controller: _guardianName, label: 'اسم ولي الأمر', icon: Icons.family_restroom_rounded, onChanged: (_) => setState(() => _fieldError = null)),
+          _header('موافقة ولي الأمر',
+              _needsGuardianFace ? 'حتى سن 10 سنوات يلزم التحقق من وجه ولي الأمر.' : 'سلّم الهاتف لولي أمرك ليؤكّد موافقته.'),
+          FajrTextField(
+              controller: _guardianName,
+              label: 'اسم ولي الأمر',
+              icon: Icons.family_restroom_rounded,
+              onChanged: (_) => setState(() => _fieldError = null)),
           const SizedBox(height: Gap.md),
           FajrTextField(
             controller: _guardianPhone,
@@ -599,12 +632,21 @@ class _RegisterFlowState extends State<RegisterFlow> {
             textDirection: TextDirection.ltr,
           ),
           const SizedBox(height: Gap.lg),
-          _FaceStepCard(
-            done: _guardianFace != null,
-            title: _guardianFace != null ? 'تم مسح وجه ولي الأمر' : 'سلّم الهاتف لولي أمرك',
-            points: const ['يجب أن يكون ولي الأمر حاضراً', 'وجه مختلف عن وجهك'],
-            onScan: _scanGuardianFace,
-          ),
+          CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _guardianConsent,
+              onChanged: (v) => setState(() {
+                    _guardianConsent = v == true;
+                    _fieldError = null;
+                  }),
+              title: const Text('أوافق بصفتي ولي الأمر على إنشاء الحساب وحفظ قالب وجه الطالب المشفّر للتحقق من الحضور.')),
+          if (_needsGuardianFace)
+            _FaceStepCard(
+              done: _guardianFace != null,
+              title: _guardianFace != null ? 'تم مسح وجه ولي الأمر' : 'سلّم الهاتف لولي أمرك',
+              points: const ['يجب أن يكون ولي الأمر حاضراً', 'وجه مختلف عن وجهك'],
+              onScan: _scanGuardianFace,
+            ),
           _errorLine(),
         ]);
 
@@ -614,7 +656,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
           Shake(
             trigger: _submitShake,
             child: GroupedSection(children: [
-              GroupedRow(icon: Icons.badge_rounded, title: _name.text.trim(), subtitle: 'الاسم', onTap: () => _jumpTo(RegStep.name)),
+              GroupedRow(
+                  icon: Icons.badge_rounded, title: _name.text.trim(), subtitle: 'الاسم', onTap: () => _jumpTo(RegStep.name)),
               GroupedRow(
                 icon: Icons.alternate_email_rounded,
                 title: _username,
@@ -627,7 +670,11 @@ class _RegisterFlowState extends State<RegisterFlow> {
                 subtitle: 'الفئة العمرية',
                 onTap: () => _jumpTo(RegStep.age),
               ),
-              GroupedRow(icon: Icons.mosque_rounded, title: _mosque?.name ?? '', subtitle: 'المسجد', onTap: () => _jumpTo(RegStep.mosque)),
+              GroupedRow(
+                  icon: Icons.mosque_rounded,
+                  title: _mosque?.name ?? '',
+                  subtitle: 'المسجد',
+                  onTap: () => _jumpTo(RegStep.mosque)),
               GroupedRow(icon: Icons.pin_rounded, title: '••••', subtitle: 'الرمز السري', onTap: () => _jumpTo(RegStep.pin)),
               GroupedRow(
                 icon: Icons.face_rounded,
@@ -714,13 +761,15 @@ class _FaceStepCard extends StatelessWidget {
         child: Column(children: [
           AnimatedSwitcher(
             duration: Motion.of(context, Motion.medium),
-            transitionBuilder: (c, a) => ScaleTransition(scale: CurvedAnimation(parent: a, curve: Curves.easeOutBack), child: c),
+            transitionBuilder: (c, a) =>
+                ScaleTransition(scale: CurvedAnimation(parent: a, curve: Curves.easeOutBack), child: c),
             child: Container(
               key: ValueKey(done),
               width: 88,
               height: 88,
               decoration: BoxDecoration(color: done ? p.successSoft : p.accentSoft, shape: BoxShape.circle),
-              child: Icon(done ? Icons.check_rounded : Icons.face_retouching_natural_rounded, size: 44, color: done ? p.success : p.accentText),
+              child: Icon(done ? Icons.check_rounded : Icons.face_retouching_natural_rounded,
+                  size: 44, color: done ? p.success : p.accentText),
             ),
           ),
           const SizedBox(height: Gap.md),
@@ -807,11 +856,15 @@ class _RegistrationSuccessState extends State<RegistrationSuccess> {
                 ),
               ),
               const SizedBox(height: Gap.lg),
-              FadeSlideIn(index: 2, child: Text('أهلاً بك يا ${widget.session.firstName}!', textAlign: TextAlign.center, style: t.displaySmall)),
+              FadeSlideIn(
+                  index: 2,
+                  child:
+                      Text('أهلاً بك يا ${widget.session.firstName}!', textAlign: TextAlign.center, style: t.displaySmall)),
               const SizedBox(height: Gap.xs),
               FadeSlideIn(
                 index: 3,
-                child: Text('حسابك جاهز. على الفجر منلتقي.', textAlign: TextAlign.center, style: t.bodyLarge?.copyWith(color: p.secondaryLabel)),
+                child: Text('حسابك جاهز. على الفجر منلتقي.',
+                    textAlign: TextAlign.center, style: t.bodyLarge?.copyWith(color: p.secondaryLabel)),
               ),
               const SizedBox(height: Gap.lg),
               FadeSlideIn(

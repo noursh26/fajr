@@ -6,7 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Cryptographic core matching Laravel's `CryptoEnvelopeService` byte-for-byte:
-/// - 16-byte Rotating 128-bit BLE Service UUID (`0xFA1A | mosque_id | user_id | time_slot | HMAC-SHA256[:6B]`)
+/// - 16-byte Rotating 128-bit BLE Service UUID (`0xFA1B | time_slot | HMAC-SHA256[:11B]`)
 /// - Hardware-bound Ed25519 keypair (Crypto-Agile ready for ML-DSA-44 FFI upgrade)
 /// - Instant offline Anti-Face-Swap check against recorder's own local face centroid
 class BleTokenService {
@@ -47,7 +47,6 @@ class BleTokenService {
   }
 
   // Use a domain-separated key so pending biometric vectors and GPS coordinates
-  // are not stored as plaintext in SQLite or its journal.
   Future<SecretKey> _queueKey() async {
     final seed = await (await getOrCreateDeviceKeyPair()).extractPrivateKeyBytes();
     return Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
@@ -65,8 +64,8 @@ class BleTokenService {
   }
 
   Future<(String, String)> openRecord(String key, String value) async {
-    // Older versions queued plain JSON. Keep those records uploadable.
-    if (!value.startsWith('v2.')) return (value, await signPayloadBase64(value));
+    // Only records sealed at capture can authenticate a later upload.
+    if (!value.startsWith('v2.')) throw const FormatException('Unsigned offline record');
     final box = SecretBox.fromConcatenation(base64Decode(value.substring(3)),
         nonceLength: _aes.nonceLength, macLength: _aes.macAlgorithm.macLength);
     final bytes = await _aes.decrypt(box, secretKey: await _queueKey(), aad: utf8.encode(key));
@@ -89,16 +88,19 @@ class BleTokenService {
   /// Reject unrelated, malformed and stale observations locally. Only the server
   /// has the other device's key to authenticate the MAC and establish quorum.
   static bool matchesPeerHeader(String uuid, {required int mosqueId, required int userId, required int slot}) {
-    if (!RegExp(r'^fa1a[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$').hasMatch(uuid)) {
+    if (!RegExp(r'^fa1[ab][a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$').hasMatch(uuid)) {
       return false;
     }
     final hex = uuid.replaceAll('-', '');
+    if (hex.startsWith('fa1b')) {
+      final delta = (int.parse(hex.substring(4, 10), radix: 16) - (slot & 0xFFFFFF)).abs();
+      return delta <= 2 || delta >= 0x1000000 - 2;
+    }
     final mosque = int.parse(hex.substring(4, 8), radix: 16);
     final peer = int.parse(hex.substring(8, 14), radix: 16);
     final sent = int.parse(hex.substring(14, 20), radix: 16);
     final delta = (sent - (slot & 0xFFFFFF)).abs();
-    return mosque == (mosqueId & 0xFFFF) && peer > 0 && peer != (userId & 0xFFFFFF) &&
-        (delta <= 2 || delta >= 0x1000000 - 2);
+    return mosque == (mosqueId & 0xFFFF) && peer > 0 && peer != (userId & 0xFFFFFF) && (delta <= 2 || delta >= 0x1000000 - 2);
   }
 
   /// Generates the exact 16-byte Rotating BLE Service UUID expected by Laravel's Zero-Trust Consensus Engine.
@@ -109,28 +111,10 @@ class BleTokenService {
     required int unixSecondsUtc,
   }) async {
     final timeSlot = unixSecondsUtc ~/ bleSlotSeconds;
-    final header = ByteData(10);
-    header.setUint16(0, 0xFA1A, Endian.big);
-    header.setUint16(2, mosqueId & 0xFFFF, Endian.big);
-    // 3-byte big-endian userId
-    header.setUint8(4, (userId >> 16) & 0xFF);
-    header.setUint8(5, (userId >> 8) & 0xFF);
-    header.setUint8(6, userId & 0xFF);
-    // 3-byte big-endian timeSlot
-    header.setUint8(7, (timeSlot >> 16) & 0xFF);
-    header.setUint8(8, (timeSlot >> 8) & 0xFF);
-    header.setUint8(9, timeSlot & 0xFF);
-
-    final headerBytes = header.buffer.asUint8List();
-    final mac = await _hmacSha256.calculateMac(
-      headerBytes,
-      secretKey: SecretKey(_hexToBytes(seedHex)),
-    );
-
-    final raw16 = Uint8List(16);
-    raw16.setRange(0, 10, headerBytes);
-    raw16.setRange(10, 16, mac.bytes.sublist(0, 6));
-
+    final mac = await _hmacSha256.calculateMac(utf8.encode('fajr:presence:v2:$mosqueId:$userId:$timeSlot'),
+        secretKey: SecretKey(_hexToBytes(seedHex)));
+    final raw16 = Uint8List.fromList(
+        [0xfa, 0x1b, (timeSlot >> 16) & 255, (timeSlot >> 8) & 255, timeSlot & 255, ...mac.bytes.take(11)]);
     final hex = _bytesToHex(raw16);
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
         '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}';
@@ -162,8 +146,7 @@ class BleTokenService {
     return dot / (sqrt(normA) * sqrt(normB));
   }
 
-  String _bytesToHex(List<int> bytes) =>
-      bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  String _bytesToHex(List<int> bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   Uint8List _hexToBytes(String hex) {
     final out = Uint8List(hex.length ~/ 2);

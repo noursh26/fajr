@@ -1,6 +1,7 @@
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
-const ADMIN_GATE_KEY = process.env.NEXT_PUBLIC_ADMIN_GATE_KEY || "";
+let adminGate = "";
+export const clearAdminGate = () => { adminGate = ""; };
 
 export interface AuthUser {
   id: number;
@@ -277,6 +278,8 @@ export interface OverviewResponse {
   pqc_audit_integrity: {
     valid: boolean;
     checked: number;
+    total: number;
+    complete: boolean;
     failed_entry_id: number | null;
     reason: string | null;
   };
@@ -375,8 +378,8 @@ async function request<T>(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  if (ADMIN_GATE_KEY) {
-    headers["X-Fajr-Admin-Gate"] = ADMIN_GATE_KEY;
+  if (adminGate) {
+    headers["X-Fajr-Admin-Gate"] = adminGate;
   }
 
   const timeout = AbortSignal.timeout(25000);
@@ -412,6 +415,16 @@ async function request<T>(
   }
 
   return data as T;
+}
+
+async function pages<T, K extends string>(path:string, key:K, token:string, params:URLSearchParams, signal?:AbortSignal) {
+  const values:T[]=[];
+  for(let page=1; ; page++) {
+    params.set("page",String(page));
+    const data=await request<Record<K,T[]> & {has_more?:boolean}>(`${path}?${params}`,token,{signal});
+    values.push(...data[key]);
+    if(!data.has_more || !data[key].length) return {[key]:values} as Record<K,T[]>;
+  }
 }
 
 export const fajrApi = {
@@ -452,20 +465,24 @@ export const fajrApi = {
 
   createPointAdjustment: (
     token: string,
-    payload: { student_ids: number[]; points: number; category: string; reason: string; campaign_id?: number }
+    payload: { student_ids: number[]; points: number; category: string; reason: string; campaign_id?: number },
+    operationId:string
   ) =>
     request<{ totals: { student_id: number; total_points: number }[] }>("/admin/point-adjustments", token, {
+      headers: {"Idempotency-Key": operationId},
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
   revertPointAdjustment: (token: string, id: number) =>
     request<{ reverted: boolean }>(`/admin/point-adjustments/${id}`, token, { method: "DELETE" }),
-  login: (identifier: string, password: string) =>
-    request<{ token: string; user: AuthUser }>("/auth/login", null, {
+  login: (identifier: string, password: string, gate: string, otp: string) => {
+    adminGate = gate;
+    return request<{ token: string; user: AuthUser }>("/auth/login", null, {
       method: "POST",
-      body: JSON.stringify({ identifier, password, platform: "web" }),
-    }),
+      body: JSON.stringify({ identifier, password, otp, platform: "web" }),
+    });
+  },
 
   logout: (token: string) =>
     request<{ logged_out: boolean }>("/auth/logout", token, { method: "POST" }),
@@ -502,8 +519,7 @@ export const fajrApi = {
     if (params?.search) qs.set("search", params.search);
     if (params?.role) qs.set("role", params.role);
     if (params?.mosque_id) qs.set("mosque_id", params.mosque_id);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<{ users: UserItem[] }>(`/admin/users${suffix}`, token, { signal });
+    return pages<UserItem,"users">("/admin/users", "users", token, qs,signal);
   },
 
   createUser: (
@@ -554,10 +570,7 @@ export const fajrApi = {
     }),
 
   getCheckins: (token: string, status?: string) =>
-    request<{ checkins: CheckinExplorerItem[] }>(
-      `/admin/checkins${status ? `?status=${encodeURIComponent(status)}` : ""}`,
-      token
-    ),
+    pages<CheckinExplorerItem,"checkins">("/admin/checkins","checkins",token,new URLSearchParams(status ? {status} : {})),
 
   getStudentLeaderboard: (token: string) =>
     request<{ entries: StudentRankItem[] }>("/admin/student-leaderboard", token),
@@ -608,8 +621,8 @@ export const fajrApi = {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
     };
-    if (ADMIN_GATE_KEY) {
-      headers["X-Fajr-Admin-Gate"] = ADMIN_GATE_KEY;
+    if (adminGate) {
+      headers["X-Fajr-Admin-Gate"] = adminGate;
     }
     const res = await fetch(`${API_BASE}/admin/export/attendance.csv`, {
       headers,
@@ -717,6 +730,8 @@ export const fajrApi = {
       verification: {
         valid: boolean;
         checked: number;
+        total: number;
+        complete: boolean;
         failed_entry_id: number | null;
         reason: string | null;
       };

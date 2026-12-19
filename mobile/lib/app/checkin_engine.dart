@@ -14,7 +14,7 @@ import '../core/location/mosque_fence.dart';
 import '../core/sync/offline_outbox_service.dart';
 import '../core/time/offline_clock_service.dart';
 
-enum ProbeOutcome { bluetoothOff, nearby, nobody }
+enum ProbeOutcome { gps, bluetoothOff, nearby, nobody }
 
 enum TodayCheckinStatus {
   none,
@@ -43,7 +43,8 @@ class AssistTarget {
   final String ageGroup;
   final bool hasBiometric;
 
-  const AssistTarget({required this.id, required this.name, this.shortCode, this.ageGroup = 'child', this.hasBiometric = false});
+  const AssistTarget(
+      {required this.id, required this.name, this.shortCode, this.ageGroup = 'child', this.hasBiometric = false});
 }
 
 /// Everything the check-in flow does on the device (BLE mesh, door GPS, offline outbox,
@@ -134,8 +135,10 @@ class DeviceCheckinEngine implements CheckinEngine {
       final raw = await _storage.read(key: _todayStateKey);
       if (raw != null) {
         final previous = jsonDecode(raw);
-        if (previous is Map && previous['user_id'] == userId &&
-            previous['day'] is String && (previous['day'] as String).compareTo(outcome.fajrDate) > 0) return;
+        if (previous is Map &&
+            previous['user_id'] == userId &&
+            previous['day'] is String &&
+            (previous['day'] as String).compareTo(outcome.fajrDate) > 0) return;
       }
     } catch (_) {
       // A broken marker may be safely replaced by a server receipt.
@@ -146,6 +149,8 @@ class DeviceCheckinEngine implements CheckinEngine {
         value: jsonEncode({
           'user_id': userId,
           'day': outcome.fajrDate,
+          'campaign_id': outcome.campaignId,
+          'is_test': outcome.isTest,
           'status': statusName,
           'reason': outcome.rejectionReason,
         }),
@@ -189,7 +194,9 @@ class DeviceCheckinEngine implements CheckinEngine {
     final now = await nowUtcMs();
     final offset = int.tryParse(await _storage.read(key: 'fajr_mosque_offset_minutes') ?? '') ?? 0;
     return DateTime.fromMillisecondsSinceEpoch(now, isUtc: true)
-        .add(Duration(minutes: offset)).toIso8601String().substring(0, 10);
+        .add(Duration(minutes: offset))
+        .toIso8601String()
+        .substring(0, 10);
   }
 
   int _begin(int mosqueId, int userId) {
@@ -202,28 +209,42 @@ class DeviceCheckinEngine implements CheckinEngine {
     return ++_run;
   }
 
-  Future<DoorGpsLock?> _locate() => clock
-      .captureDoorGpsPreLock(timeout: const Duration(seconds: 15))
-      .catchError((_) => null);
+  Future<DoorGpsLock?> _locate() => clock.captureDoorGpsPreLock(timeout: const Duration(seconds: 15)).catchError((_) => null);
 
   @override
   Future<ProbeOutcome> probe({required int mosqueId, required int userId}) async {
     final run = _begin(mosqueId, userId);
-    if (!await mesh.ensureBluetoothEnabled().catchError((_) => false)) return ProbeOutcome.bluetoothOff;
-
-    // Permission dialogs must be sequential on Android. Then run one GPS request
-    // concurrently with the sweep and reuse it for the GPS-only fallback.
-    final allowed = await clock.ensureLocationPermission();
+    if (!await clock.ensureLocationPermission()) throw CheckinFailure.denied;
+    if (run != _run) throw CheckinFailure.interrupted;
+    _permission = true;
+    final gps = await (_pendingGps = _locate());
+    if (run != _run) throw CheckinFailure.interrupted;
+    if (gps?.isMockLocation == true) throw CheckinFailure.simulated;
+    final fence = gps == null ? null : await MosqueFence.load(mosqueId);
+    if (gps != null && fence == null) throw CheckinFailure.missingMosque;
+    final precise =
+        gps != null && fence != null && gps.accuracyM > 0 && gps.accuracyM <= 65 && gps.accuracyM <= fence.radiusM;
     final now = await nowUtcMs();
     if (run != _run) throw CheckinFailure.interrupted;
-    _permission = allowed;
-    if (allowed) _pendingGps = _locate();
-    final sightings = await mesh
+    final nearby = mesh.recentSightings(mosqueId, userId, now);
+    if (!await mesh.ensureBluetoothEnabled().catchError((_) => false)) return ProbeOutcome.bluetoothOff;
+    final scan = mesh
         .runMutualMeshSweep(mosqueId: mosqueId, userId: userId, currentUtcMs: now)
         .catchError((_) => <CapturedBleSighting>[]);
+    // Advertise for other phones while a precise fix can proceed immediately.
+    if (precise) return ProbeOutcome.gps;
+    final sightings = nearby.isNotEmpty ? nearby : await scan;
     if (run != _run) throw CheckinFailure.interrupted;
     _sightings = sightings;
     return sightings.isEmpty ? ProbeOutcome.nobody : ProbeOutcome.nearby;
+  }
+
+  Future<FajrDayWindow?> _window(String day) async {
+    final schedule = jsonDecode(await _storage.read(key: 'fajr_schedule_json') ?? '[]') as List;
+    for (final item in schedule) {
+      if (item['fajr_date'] == day) return FajrDayWindow.fromJson(item as Map<String, dynamic>);
+    }
+    return null;
   }
 
   Future<void> _validateLocation(int mosqueId, FajrDayWindow window, DoorGpsLock? gps, String method) async {
@@ -253,10 +274,26 @@ class DeviceCheckinEngine implements CheckinEngine {
     }
     final run = _run;
     if (mosqueId != _mosqueId || userId != _activeUserId) throw CheckinFailure.interrupted;
-    final method = qr != null ? 'peer_qr' : _sightings.isEmpty ? 'gps_only' : 'ble_mesh';
+    var method = qr != null
+        ? 'peer_qr'
+        : _sightings.isEmpty
+            ? 'gps_only'
+            : 'ble_mesh';
     final allowed = _permission ?? await clock.ensureLocationPermission();
-    if (!allowed && method == 'gps_only') throw CheckinFailure.denied;
-    final gps = allowed ? await (_pendingGps ?? _locate()) : null;
+    if (!allowed) throw CheckinFailure.denied;
+    var gps = await (_pendingGps ?? _locate());
+    if (gps?.isMockLocation == true) throw CheckinFailure.simulated;
+    if (gps != null && method != 'gps_only') {
+      final fence = await MosqueFence.load(mosqueId);
+      if (fence == null) throw CheckinFailure.missingMosque;
+      if (gps.accuracyM <= 65 && gps.accuracyM <= fence.radiusM) {
+        method = 'gps_only';
+      } else {
+        if (fence.distanceM(gps.latitude, gps.longitude) > fence.radiusM + gps.accuracyM.clamp(0, 120))
+          throw CheckinFailure.outside;
+        gps = null;
+      }
+    }
     await _validateLocation(mosqueId, window, gps, method);
     if (run != _run) throw CheckinFailure.interrupted;
     _ready = (window: window, gps: gps, method: method);
@@ -273,14 +310,17 @@ class DeviceCheckinEngine implements CheckinEngine {
     final now = await nowUtcMs();
     await _validateLocation(mosqueId, ready.window, gps, ready.method);
     if (run != _run) throw CheckinFailure.interrupted;
-    final day = ready.window.fajrDate;
+    final day = ready.window.recordDay;
     final key = 'self_${userId}_$day';
     // The SQLite row is the durable local receipt, including after process death.
     await outbox.enqueueOutboxPayload(
       idempotencyKey: key,
       payload: {
         'mosque_id': mosqueId,
+        ...ready.window.proof,
         'self_checkin': {
+          'captured_at_utc_ms': now,
+          'gps_accuracy_m': gps?.accuracyM,
           'idempotency_key': key,
           'primary_method': ready.method,
           'gps_lat': gps?.latitude,
@@ -303,17 +343,28 @@ class DeviceCheckinEngine implements CheckinEngine {
     required AssistTarget target,
     required FaceCapture face,
   }) async {
+    final window = await _window(await _dayKey());
+    if (window == null) throw CheckinFailure.closed;
+    if (!await checkedInToday(recorderId)) throw CheckinFailure.presence;
+    final gps = await _locate();
+    await _validateLocation(mosqueId, window, gps, 'gps_only');
     final now = await clock.currentMonotonicUtcMs();
-    final day = await _dayKey();
+    final day = window.recordDay;
     await outbox.enqueueOutboxPayload(
       idempotencyKey: 'assist_${recorderId}_${target.id}_$day',
       payload: {
         'mosque_id': mosqueId,
+        ...window.proof,
         'assisted_checkins': [
           {
             'student_id': target.id,
             'captured_at_utc_ms': now,
             'as_supervisor': asSupervisor,
+            'gps_lat': gps!.latitude,
+            'gps_lng': gps.longitude,
+            'gps_accuracy_m': gps.accuracyM,
+            'gps_utc_ms': gps.gpsSatelliteUtcMs,
+            'is_mock_location': gps.isMockLocation,
             'face_probe_vector': face.embedding,
             'face_liveness_score': face.livenessScore,
           },
@@ -327,7 +378,8 @@ class DeviceCheckinEngine implements CheckinEngine {
     final rows = await outbox.searchOfflineRoster(query);
     return rows
         .where((r) => r.id != excludeId)
-        .map((r) => AssistTarget(id: r.id, name: r.name, shortCode: r.shortCode, ageGroup: r.ageGroup, hasBiometric: r.hasBiometric))
+        .map((r) =>
+            AssistTarget(id: r.id, name: r.name, shortCode: r.shortCode, ageGroup: r.ageGroup, hasBiometric: r.hasBiometric))
         .toList();
   }
 
@@ -347,21 +399,31 @@ class DeviceCheckinEngine implements CheckinEngine {
   @override
   Future<bool> checkedInToday(int userId) async {
     final state = await todayCheckinState(userId);
-    return state.status != TodayCheckinStatus.none && state.status != TodayCheckinStatus.rejected;
+    if (state.status == TodayCheckinStatus.approved) return true;
+    if (state.status != TodayCheckinStatus.savedLocally) return false;
+    final day = await _dayKey();
+    final window = await _window(day);
+    return outbox.hasQueuedLocationProof(userId, window?.recordDay ?? day);
   }
 
   @override
   Future<TodayCheckinState> todayCheckinState(int userId) async {
     _activeUserId = userId;
     final day = await _dayKey();
-    if (await outbox.hasPendingSelf(userId, day)) {
+    final window = await _window(day);
+    if (await outbox.hasPendingSelf(userId, window?.recordDay ?? day) ||
+        (window?.campaignId != null && !window!.isTest && await outbox.hasPendingSelf(userId, day))) {
       return const TodayCheckinState(status: TodayCheckinStatus.savedLocally);
     }
     try {
       final raw = await _storage.read(key: _todayStateKey);
       if (raw != null) {
         final j = (jsonDecode(raw) as Map).cast<String, dynamic>();
-        if ((j['user_id'] as num?)?.toInt() == userId && j['day'] == day) {
+        if ((j['user_id'] as num?)?.toInt() == userId &&
+            j['day'] == day &&
+            (window == null ||
+                ((j['is_test'] == true) == window.isTest &&
+                    (j['campaign_id'] == null || j['campaign_id'] == window.campaignId)))) {
           final statusName = j['status'] as String?;
           final status = TodayCheckinStatus.values.firstWhere(
             (s) => s.name == statusName,
@@ -377,6 +439,8 @@ class DeviceCheckinEngine implements CheckinEngine {
     } catch (_) {
       // A stale marker is not a receipt. Pending records were checked above.
     }
+    final rejected = await outbox.lastSelfRejection(userId, window?.recordDay ?? day);
+    if (rejected != null) return TodayCheckinState(status: TodayCheckinStatus.rejected, rejectionReason: rejected);
     return TodayCheckinState.none;
   }
 
@@ -399,7 +463,9 @@ class DeviceCheckinEngine implements CheckinEngine {
       // account's own protected template before trusting a local reference.
       final pack = await FaceGuardStore.load();
       final own = owner == null ? null : pack?.templateOf(owner);
-      if (pack == null || own == null || !pack.isValidAt(await nowUtcMs()) ||
+      if (pack == null ||
+          own == null ||
+          !pack.isValidAt(await nowUtcMs()) ||
           !_comparable(own.vector, own.modelVersion, capture)) {
         return 'سجّل وجهك من «حسابي» أولًا.';
       }
@@ -433,6 +499,7 @@ class DeviceCheckinEngine implements CheckinEngine {
       targetName: target.name,
       recorderId: recorderId,
       asSupervisor: asSupervisor,
+      serverCanVerify: target.hasBiometric,
       probe: capture.embedding,
       liveness: capture.livenessScore,
       probeModel: capture.modelVersion,

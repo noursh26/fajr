@@ -31,7 +31,7 @@ class ProductionSeeder extends Seeder
                 'points_helper' => 2,
                 'max_freezes_per_month' => 2,
                 'quorum_min_devices' => 3,
-                'checkin_window_minutes' => 30,
+                'checkin_window_minutes' => 45,
                 'status' => 'active',
             ]
         );

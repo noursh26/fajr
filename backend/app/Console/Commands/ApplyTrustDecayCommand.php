@@ -19,7 +19,7 @@ class ApplyTrustDecayCommand extends Command
 
         $candidates = User::query()
             ->where('status', 'active')
-            ->where('is_absolute_trusted', false)
+            ->whereNot(fn ($q) => $q->absoluteNow())
             ->where('trust_score', '>', 0.10)
             ->whereIn('role', [User::ROLE_STUDENT, User::ROLE_COORDINATOR])
             ->get();
@@ -29,7 +29,7 @@ class ApplyTrustDecayCommand extends Command
         foreach ($candidates as $user) {
             $hasRecentAttendance = Checkin::query()
                 ->where('student_id', $user->id)
-                ->where('status', Checkin::STATUS_APPROVED)
+                ->where('status', Checkin::STATUS_APPROVED)->where('is_test', false)
                 ->whereDate('fajr_date', '>=', $cutoffDate)
                 ->exists();
 

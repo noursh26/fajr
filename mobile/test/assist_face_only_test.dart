@@ -61,9 +61,18 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('a supervisor can still record a child with no enrolled face', (tester) async {
+  testWidgets('a supervisor must check in before looking up students', (tester) async {
     setPhone(tester);
-    final engine = FakeEngine();
+    await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: FakeEngine(), session: supervisorSession));
+    await openAssist(tester);
+    expect(find.text('سجّل حضورك أنت أولاً'), findsOneWidget);
+    expect(find.text('حمزة ماهر'), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a present supervisor can record a child with no enrolled face', (tester) async {
+    setPhone(tester);
+    final engine = FakeEngine()..done = true;
     await pumpApp(tester, fakeServices(backend: FakeBackend.openNow(), engine: engine, session: supervisorSession));
     await openAssist(tester);
     await settle(tester);
@@ -73,7 +82,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(engine.calls, contains('assist:22:face'));
-    expect(find.text('حُفظ بانتظار تأكيد مشرف آخر'), findsOneWidget);
+    expect(find.text('حُفظ تسجيل الطالب'), findsOneWidget);
     await settle(tester);
     await unmount(tester);
   });

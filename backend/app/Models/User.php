@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -15,12 +16,17 @@ class User extends Authenticatable
     use HasApiTokens, HasFactory, Notifiable;
 
     public const ROLE_SUPER_ADMIN = 'super_admin';
+
     public const ROLE_COORDINATOR = 'coordinator';
+
     public const ROLE_STUDENT = 'student';
 
     public const AGE_CHILD = 'child';
+
     public const AGE_MIDDLE = 'middle';
+
     public const AGE_HIGH = 'high';
+
     public const AGE_ADULT = 'adult';
 
     protected $fillable = [
@@ -39,6 +45,7 @@ class User extends Authenticatable
         'trust_override_reason',
         'trust_override_by',
         'trust_override_expires_at',
+        'trust_override_score',
         'diversity_index',
         'slashed_until',
         'fraud_strikes',
@@ -68,25 +75,39 @@ class User extends Authenticatable
             'trust_score' => 'float',
             'is_absolute_trusted' => 'boolean',
             'trust_override_expires_at' => 'datetime',
+            'trust_override_score' => 'float',
+            'account_deleted_at' => 'datetime',
             'diversity_index' => 'float',
             'slashed_until' => 'datetime',
             'parental_consent_at' => 'datetime',
         ];
     }
 
+    public function scopeAbsoluteNow(Builder $query): void
+    {
+        $query->where('is_absolute_trusted', true)->where('status', 'active')
+            ->where(fn ($q) => $q->whereNull('slashed_until')->orWhere('slashed_until', '<=', now()))
+            ->where(fn ($q) => $q->whereNull('trust_override_expires_at')->orWhere('trust_override_expires_at', '>', now()));
+    }
+
+    public function hasAbsoluteTrust(): bool
+    {
+        return $this->is_absolute_trusted && $this->status === 'active'
+            && ! $this->slashed_until?->isFuture()
+            && (! $this->trust_override_expires_at || $this->trust_override_expires_at->isFuture());
+    }
+
     public function effectiveTrustScore(): float
     {
-        if ($this->slashed_until && $this->slashed_until->isFuture()) {
+        if ($this->status !== 'active' || $this->slashed_until?->isFuture()) {
             return 0.0;
         }
-
-        if ($this->is_absolute_trusted) {
-            if ($this->trust_override_expires_at === null || $this->trust_override_expires_at->isFuture()) {
-                return 1.0;
-            }
+        if ($this->hasAbsoluteTrust()) {
+            return 1.0;
         }
+        $score = $this->trust_override_expires_at?->isFuture() ? $this->trust_override_score : null;
 
-        return max(0.0, min(1.0, (float) $this->trust_score));
+        return max(0.0, min(1.0, (float) ($score ?? $this->trust_score)));
     }
 
     public function isHighTrustSupervisor(): bool

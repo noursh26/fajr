@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Mosque;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -57,17 +58,16 @@ class PushNotificationService
      */
     private function dispatchToTopic(string $topic, string $title, string $body, array $data): void
     {
+        DB::afterCommit(function () use ($topic) {
+            $this->sendGeneric($topic);
+        });
+    }
+
+    private function sendGeneric(string $topic): void
+    {
         $projectId = config('fajr.firebase.project_id');
         $accessToken = config('fajr.firebase.fcm_access_token');
-
         if (! $projectId || ! $accessToken) {
-            Log::info('fajr.fcm.dry_run', [
-                'topic' => $topic,
-                'title' => $title,
-                'body' => $body,
-                'data' => $data,
-            ]);
-
             return;
         }
 
@@ -78,14 +78,14 @@ class PushNotificationService
                     'message' => [
                         'topic' => $topic,
                         'notification' => [
-                            'title' => $title,
-                            'body' => $body,
+                            'title' => 'رجال الفجر',
+                            'body' => 'افتح التطبيق للاطلاع على التحديث.',
                         ],
-                        'data' => $data,
+
                     ],
                 ]);
         } catch (\Throwable $e) {
-            Log::warning('fajr.fcm.failed', ['topic' => $topic, 'error' => $e->getMessage()]);
+            Log::warning('fajr.fcm.failed');
         }
     }
 }

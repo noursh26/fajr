@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class BleSighting extends Model
 {
     protected $fillable = [
-        'mosque_id',
+        'campaign_id', 'is_test', 'mosque_id',
         'fajr_date',
         'observer_user_id',
         'observer_device_id',

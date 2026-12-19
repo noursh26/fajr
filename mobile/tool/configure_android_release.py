@@ -81,10 +81,12 @@ def patch_app_build_gradle(path: Path) -> None:
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }) {
+                throw GradleException("Missing release signing credentials")
             } else {
-                signingConfigs.getByName("debug")
+                signingConfig = null
             }
             isMinifyEnabled = true
             isShrinkResources = true

@@ -214,7 +214,8 @@ final class PointsLedgerService
             ->where('campaign_id', $campaign->id)
             ->where('student_id', $student->id)
             ->where('status', Checkin::STATUS_APPROVED)
-            ->orderBy('fajr_date')
+            ->where('is_test', false)
+            ->orderBy('fajr_date')->orderByDesc('is_early')->orderBy('id')
             ->get(['id', 'fajr_date', 'is_early']);
 
         if ($approved->isEmpty()) {
@@ -223,7 +224,7 @@ final class PointsLedgerService
 
         $byDate = [];
         foreach ($approved as $c) {
-            $byDate[CarbonImmutable::parse($c->fajr_date)->toDateString()] = (bool) $c->is_early;
+            $byDate[CarbonImmutable::parse($c->fajr_date)->toDateString()] ??= (bool) $c->is_early;
         }
         $frozen = StreakFreeze::query()
             ->where('student_id', $student->id)
@@ -266,15 +267,21 @@ final class PointsLedgerService
             ->where('campaign_id', $campaign->id)
             ->where('student_id', $student->id)
             ->where('status', Checkin::STATUS_APPROVED)
-            ->orderBy('fajr_date')
+            ->where('is_test', false)
+            ->orderBy('fajr_date')->orderByDesc('is_early')->orderBy('id')
             ->get();
 
-        $days = $this->buildDays($student, $campaign, null, $approved);
+        Checkin::where('campaign_id', $campaign->id)->where('student_id', $student->id)
+            ->where(fn ($q) => $q->where('status', '!=', Checkin::STATUS_APPROVED)->orWhere('is_test', true))
+            ->where(fn ($q) => $q->where('points_awarded', '!=', 0)->orWhereNotNull('points_breakdown'))
+            ->update(['points_awarded' => 0, 'points_breakdown' => null]);
+        $yesterday = CarbonImmutable::now($student->mosque?->timezone ?? 'Asia/Amman')->subDay()->toDateString();
+        $days = $this->buildDays($student, $campaign, min($yesterday, $campaign->ends_at->toDateString()), $approved);
         $result = $this->engine->replay($days, $rules, $campaign->daily_points_cap);
         $byDate = collect($result['days'])->keyBy('date');
 
         foreach ($approved as $checkin) {
-            $outcome = $byDate->get(CarbonImmutable::parse($checkin->fajr_date)->toDateString());
+            $outcome = $byDate->pull(CarbonImmutable::parse($checkin->fajr_date)->toDateString());
             $points = (int) ($outcome['points'] ?? 0);
             $breakdown = $outcome['breakdown'] ?? [];
             if ((int) $checkin->points_awarded !== $points || $checkin->points_breakdown !== $breakdown) {
@@ -294,8 +301,8 @@ final class PointsLedgerService
             'checkin_points' => $result['total'],
             'adjustment_points' => $adjustments,
             'total_points' => max(0, $result['total'] + $adjustments),
-            'approved_days' => $approved->count(),
-            'early_count' => $approved->where('is_early', true)->count(),
+            'approved_days' => $approved->unique('fajr_date')->count(),
+            'early_count' => $approved->where('is_early', true)->unique('fajr_date')->count(),
             'last_approved_date' => $approved->last()?->fajr_date,
             'rule_state' => ['escalation' => $result['escalation'], 'bonus_paid' => $result['bonus_paid']],
         ]);
@@ -335,6 +342,8 @@ final class PointsLedgerService
      */
     public function adjust(Campaign $campaign, array $studentIds, int $points, string $category, string $reason, User $actor): array
     {
+        abort_unless($actor->role === User::ROLE_SUPER_ADMIN && $actor->status === 'active', 403);
+        abort_unless(User::whereIn('id', $studentIds)->where('status', 'active')->where('role', User::ROLE_STUDENT)->count() === count($studentIds), 422);
         $created = [];
         DB::transaction(function () use ($campaign, $studentIds, $points, $category, $reason, $actor, &$created) {
             $students = User::query()->whereIn('id', $studentIds)->get();
@@ -421,14 +430,15 @@ final class PointsLedgerService
         $tz = $student->mosque?->timezone ?? 'Asia/Amman';
         $now ??= CarbonImmutable::now($tz);
         $today = $now->toDateString();
-        $yesterday = $now->subDay()->toDateString();
+        $yesterday = min($now->subDay()->toDateString(), $campaign->ends_at->toDateString());
         $rules = $this->rulesFor($campaign);
 
         $approved = Checkin::query()
             ->where('campaign_id', $campaign->id)
             ->where('student_id', $student->id)
             ->where('status', Checkin::STATUS_APPROVED)
-            ->orderBy('fajr_date')
+            ->where('is_test', false)
+            ->orderBy('fajr_date')->orderByDesc('is_early')->orderBy('id')
             ->get();
         $attendedToday = $approved->contains(fn ($c) => CarbonImmutable::parse($c->fajr_date)->toDateString() === $today);
 
@@ -481,7 +491,7 @@ final class PointsLedgerService
             'adjustment_points' => (int) ($state->adjustment_points ?? 0),
             'current_streak' => $streak,
             'longest_streak' => max((int) ($state->longest_streak ?? 0), $result['best_streak']),
-            'approved_days' => $approved->count(),
+            'approved_days' => $approved->unique('fajr_date')->count(),
             'attended_today' => $attendedToday,
             'next_potential' => $potential,
             'next_milestone' => $milestone,

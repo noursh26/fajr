@@ -12,6 +12,8 @@ use App\Models\StreakState;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 /**
@@ -66,7 +68,7 @@ class PointsController extends Controller
                 ['kind' => PointRule::KIND_ESCALATING, 'label' => 'نقاط متزايدة مع الاستمرار'],
             ],
             'rules' => array_map(fn ($r) => $this->presentRule($r), $rules),
-            'preview' => $this->previewPayload($rules, $campaign->daily_points_cap),
+            'preview' => $this->previewPayload($campaign, $rules, $campaign->daily_points_cap),
         ]);
     }
 
@@ -108,7 +110,7 @@ class PointsController extends Controller
 
         $rules = $this->ledger->normaliseRules($validated['rules']);
 
-        return response()->json($this->previewPayload($rules, $validated['daily_points_cap'] ?? null, $validated['pattern'] ?? null));
+        return response()->json($this->previewPayload($campaign, $rules, $validated['daily_points_cap'] ?? null, $validated['pattern'] ?? null));
     }
 
     public function recalculate(Request $request, Campaign $campaign): JsonResponse
@@ -142,6 +144,17 @@ class PointsController extends Controller
         $validated = $this->validateAdjustment($request, 1000);
         $campaign = isset($validated['campaign_id']) ? Campaign::findOrFail($validated['campaign_id']) : $this->activeCampaign();
 
+        sort($validated['student_ids']);
+        $fingerprint = hash('sha256', json_encode([$campaign->id, $validated], JSON_THROW_ON_ERROR));
+        $key = $request->header('Idempotency-Key');
+        abort_if($key !== null && ! Str::isUuid($key), 422, 'معرّف العملية غير صالح.');
+        $operation = hash('sha256', 'points:'.$admin->id.':'.($key ?? $fingerprint));
+        $receipt = DB::table('operation_receipts')->where('operation', $operation)->first();
+        if ($receipt && ($key || now()->diffInSeconds($receipt->created_at, true) < 60)) {
+            abort_if($receipt->fingerprint !== $fingerprint, 409, 'معرّف العملية مستخدم مسبقًا.');
+
+            return response()->json(json_decode($receipt->result, true), 201);
+        }
         $created = $this->ledger->adjust(
             $campaign,
             $validated['student_ids'],
@@ -151,10 +164,13 @@ class PointsController extends Controller
             $admin,
         );
 
-        return response()->json([
+        $result = [
             'created' => count($created),
             'totals' => $this->totalsFor($campaign, $validated['student_ids']),
-        ], 201);
+        ];
+        DB::table('operation_receipts')->updateOrInsert(['operation' => $operation], ['actor_id' => $admin->id, 'fingerprint' => $fingerprint, 'result' => json_encode($result, JSON_THROW_ON_ERROR), 'created_at' => now()]);
+
+        return response()->json($result, 201);
     }
 
     public function destroyAdjustment(Request $request, PointAdjustment $adjustment): JsonResponse
@@ -167,66 +183,6 @@ class PointsController extends Controller
 
     // ------------------------------------------------------------ supervisors (mobile)
 
-    public function supervisorRoster(Request $request): JsonResponse
-    {
-        $actor = $this->assertSupervisor($request);
-        $campaign = $this->activeCampaign();
-
-        $students = User::query()
-            ->where('mosque_id', $actor->mosque_id)
-            ->where('status', 'active')
-            ->where('role', User::ROLE_STUDENT)
-            ->orderBy('name')
-            ->get(['id', 'name', 'short_code', 'age_group']);
-        $states = StreakState::query()
-            ->where('campaign_id', $campaign->id)
-            ->whereIn('student_id', $students->pluck('id'))
-            ->get()
-            ->keyBy('student_id');
-
-        return response()->json([
-            'campaign' => $campaign->only(['id', 'name']),
-            'max_per_action' => self::SUPERVISOR_MAX_PER_ACTION,
-            'categories' => $this->categoryLabels(),
-            'students' => $students->map(fn (User $u) => [
-                'id' => $u->id,
-                'name' => $u->name,
-                'short_code' => $u->short_code,
-                'age_group' => $u->age_group,
-                'total_points' => (int) ($states[$u->id]->total_points ?? 0),
-                'current_streak' => (int) ($states[$u->id]->current_streak ?? 0),
-            ])->values(),
-        ]);
-    }
-
-    public function supervisorAdjust(Request $request): JsonResponse
-    {
-        $actor = $this->assertSupervisor($request);
-        $validated = $this->validateAdjustment($request, self::SUPERVISOR_MAX_PER_ACTION);
-        $campaign = $this->activeCampaign();
-
-        if ($actor->role !== User::ROLE_SUPER_ADMIN) {
-            $outside = User::query()
-                ->whereIn('id', $validated['student_ids'])
-                ->where(fn ($q) => $q->where('mosque_id', '!=', $actor->mosque_id)->orWhereNull('mosque_id'))
-                ->exists();
-            abort_if($outside, 403, 'يمكنك تعديل نقاط طلاب مسجدك فقط.');
-        }
-
-        $this->ledger->adjust(
-            $campaign,
-            $validated['student_ids'],
-            (int) $validated['points'],
-            $validated['category'],
-            $validated['reason'],
-            $actor,
-        );
-
-        return response()->json(['totals' => $this->totalsFor($campaign, $validated['student_ids'])], 201);
-    }
-
-    // ------------------------------------------------------------ students
-
     public function mySummary(Request $request): JsonResponse
     {
         /** @var User $user */
@@ -238,21 +194,12 @@ class PointsController extends Controller
 
     // ------------------------------------------------------------ helpers
 
-    private function assertSupervisor(Request $request): User
-    {
-        /** @var User $user */
-        $user = $request->user();
-        abort_unless($user && in_array($user->role, [User::ROLE_COORDINATOR, User::ROLE_SUPER_ADMIN], true), 403, 'هذه الميزة للمشرفين فقط.');
-
-        return $user;
-    }
-
     private function validateAdjustment(Request $request, int $maxAbs): array
     {
         $validated = $request->validate([
             'campaign_id' => ['nullable', 'integer', 'exists:campaigns,id'],
             'student_ids' => ['required', 'array', 'min:1', 'max:200'],
-            'student_ids.*' => ['integer', 'distinct', 'exists:users,id'],
+            'student_ids.*' => ['integer', 'distinct', Rule::exists('users', 'id')->where('status', 'active')->where('role', User::ROLE_STUDENT)],
             'points' => ['required', 'integer', 'between:-'.$maxAbs.','.$maxAbs, 'not_in:0'],
             'category' => ['required', Rule::in(PointAdjustment::CATEGORIES)],
             'reason' => ['required', 'string', 'min:3', 'max:255'],
@@ -307,7 +254,7 @@ class PointsController extends Controller
         ];
     }
 
-    private function previewPayload(array $rules, ?int $cap, ?string $customPattern = null): array
+    private function previewPayload(Campaign $campaign, array $rules, ?int $cap, ?string $customPattern = null): array
     {
         $scenarios = [
             'perfect' => ['label' => '30 يوماً متتالية', 'pattern' => str_repeat('x', 30)],
@@ -321,7 +268,7 @@ class PointsController extends Controller
 
         $out = [];
         foreach ($scenarios as $key => $sc) {
-            $result = $this->engine->simulate($rules, $sc['pattern'], $cap);
+            $result = $this->engine->simulate($rules, $sc['pattern'], $cap, $campaign->starts_at->toDateString());
             $running = 0;
             $out[$key] = [
                 'label' => $sc['label'],

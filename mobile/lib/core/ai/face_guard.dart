@@ -176,6 +176,7 @@ class PeerFaceVerifier {
     required List<double> probe,
     required double liveness,
     required String probeModel,
+    bool serverCanVerify = false,
     List<double>? ownLocalCentroid,
   }) async {
     final spec = FaceModelSpec.of(probeModel);
@@ -190,13 +191,13 @@ class PeerFaceVerifier {
     }
 
     if (pack == null || !pack.isValidAt(nowUtcMs)) {
-      if (asSupervisor) return const PeerVerdict.needsCosign();
+      if (asSupervisor || serverCanVerify) return const PeerVerdict.needsCosign();
       return const PeerVerdict.blocked('بيانات التحقق قديمة — افتح التطبيق مرة وأنت متصل بالإنترنت ثم أعد المحاولة');
     }
 
     final target = pack.templateOf(targetId);
     if (target == null) {
-      if (asSupervisor) return const PeerVerdict.needsCosign();
+      if (asSupervisor || serverCanVerify) return const PeerVerdict.needsCosign();
       return PeerVerdict.blocked('$targetName لم يسجّل وجهه بعد، فلا يمكن التحقق منه');
     }
     if (target.modelVersion != probeModel || target.vector.length != probe.length) {

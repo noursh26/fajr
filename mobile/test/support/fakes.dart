@@ -39,8 +39,8 @@ const supervisorSession = UserSession(
   totalPoints: 900,
 );
 
-FaceCapture demoFace({double v = 0.1}) =>
-    FaceCapture(embedding: List.generate(192, (i) => i.isEven ? v : -v), livenessScore: 0.92, modelVersion: 'mlkit_geometry_v1');
+FaceCapture demoFace({double v = 0.1}) => FaceCapture(
+    embedding: List.generate(192, (i) => i.isEven ? v : -v), livenessScore: 0.92, modelVersion: 'mlkit_geometry_v1');
 
 class FakeBackend implements FajrBackend {
   final List<String> calls = [];
@@ -132,7 +132,8 @@ class FakeBackend implements FajrBackend {
   Future<String> passkeyRegistrationChallenge() async => nextChallenge;
 
   @override
-  Future<String> registerPasskey({required String challenge, required String publicKeyB64, required String signatureB64, required String label}) async {
+  Future<String> registerPasskey(
+      {required String challenge, required String publicKeyB64, required String signatureB64, required String label}) async {
     calls.add('registerPasskey:$challenge:$signatureB64');
     passkeys.add((passkeys.length + 1, label));
     return 'cred-1';
@@ -142,7 +143,8 @@ class FakeBackend implements FajrBackend {
   Future<String> passkeyLoginChallenge(String credentialId) async => nextChallenge;
 
   @override
-  Future<UserSession> passkeyLogin({required String credentialId, required String challenge, required String signatureB64}) async {
+  Future<UserSession> passkeyLogin(
+      {required String credentialId, required String challenge, required String signatureB64}) async {
     calls.add('passkeyLogin:$credentialId:$signatureB64');
     if (signatureB64 == 'revoked') throw const BackendException('مفتاح المرور لم يعد صالحاً', code: 'PASSKEY_FAILED');
     return demoSession;
@@ -184,7 +186,13 @@ class FakeBackend implements FajrBackend {
           PointsBreakdownItem('التبكير', 5),
           PointsBreakdownItem('الاستمرار', 9),
         ]),
-        PointsEntry(type: 'adjustment', date: '2026-12-09', points: 15, title: 'مساعدة في ترتيب المصلى', category: 'helper', actor: 'المشرف أبو خالد'),
+        PointsEntry(
+            type: 'adjustment',
+            date: '2026-12-09',
+            points: 15,
+            title: 'مساعدة في ترتيب المصلى',
+            category: 'helper',
+            actor: 'المشرف أبو خالد'),
         PointsEntry(type: 'checkin', date: '2026-12-08', points: 17, title: 'حضور الفجر', breakdown: [
           PointsBreakdownItem('حضور الفجر', 10),
           PointsBreakdownItem('الاستمرار', 7),
@@ -206,36 +214,31 @@ class FakeBackend implements FajrBackend {
   Future<void> requestStreakFreeze(String reason) async => calls.add('freeze:$reason');
 
   @override
-  Future<void> enrollFace(FaceCapture face) async => calls.add('enrollFace');
+  Future<void> enrollFace(FaceCapture face, {required String pin}) async => calls.add('enrollFace');
 
   @override
   Future<SupervisorFeed> fetchSupervisorFeed() async => const SupervisorFeed(
-        awaitingQuorum: [TransparencyItem(id: 11, checkinId: 11, actorName: '', studentName: 'أنس محمود', status: 'awaiting_quorum', actionType: 'awaiting_quorum', createdAt: '2026-12-10')],
-        events: [TransparencyItem(id: 5, checkinId: 9, actorName: 'عمر سعيد', studentName: 'زيد علي', status: 'ok', actionType: 'peer_checkin', createdAt: '2026-12-10 05:31')],
-      );
-
-  @override
-  Future<void> coSign(int checkinId) async => calls.add('cosign:$checkinId');
-
-  @override
-  Future<void> dispute(int eventId, String reason) async => calls.add('dispute:$eventId');
-
-  @override
-  Future<PointsRoster> fetchPointsRoster() async => const PointsRoster(
-        maxPerAction: 50,
-        categories: [('encouragement', 'تشجيع'), ('helper', 'مساعدة'), ('behavior', 'سلوك'), ('competition', 'مسابقة')],
-        students: [
-          RosterStudent(id: 1, name: 'عمر سعيد', shortCode: '1042', totalPoints: 412, currentStreak: 31),
-          RosterStudent(id: 2, name: 'يوسف خالد', shortCode: '1043', totalPoints: 377, currentStreak: 22),
-          RosterStudent(id: 3, name: 'زيد علي', shortCode: '1044', totalPoints: 301, currentStreak: 12),
+        awaitingQuorum: [
+          TransparencyItem(
+              id: 11,
+              checkinId: 11,
+              actorName: '',
+              studentName: 'أنس محمود',
+              status: 'awaiting_quorum',
+              actionType: 'awaiting_quorum',
+              createdAt: '2026-12-10')
+        ],
+        events: [
+          TransparencyItem(
+              id: 5,
+              checkinId: 9,
+              actorName: 'عمر سعيد',
+              studentName: 'زيد علي',
+              status: 'ok',
+              actionType: 'peer_checkin',
+              createdAt: '2026-12-10 05:31')
         ],
       );
-
-  @override
-  Future<List<(int, int)>> adjustPoints({required List<int> studentIds, required int points, required String category, required String reason}) async {
-    calls.add('adjust:${studentIds.join(',')}:$points:$category');
-    return [for (final id in studentIds) (id, 500 + points)];
-  }
 }
 
 class FakeEngine implements CheckinEngine {
@@ -278,7 +281,10 @@ class FakeEngine implements CheckinEngine {
 
   @override
   Future<void> prepareForFace({
-    required int mosqueId, required int userId, required FajrDayWindow window, CapturedBleSighting? qr,
+    required int mosqueId,
+    required int userId,
+    required FajrDayWindow window,
+    CapturedBleSighting? qr,
   }) async {
     if (qr != null) {
       calls.add('qr');
@@ -298,7 +304,12 @@ class FakeEngine implements CheckinEngine {
   }
 
   @override
-  Future<void> saveAssisted({required int mosqueId, required int recorderId, required bool asSupervisor, required AssistTarget target, required FaceCapture face}) async {
+  Future<void> saveAssisted(
+      {required int mosqueId,
+      required int recorderId,
+      required bool asSupervisor,
+      required AssistTarget target,
+      required FaceCapture face}) async {
     calls.add('assist:${target.id}:face');
     pending++;
   }
@@ -390,7 +401,8 @@ AppServices fakeServices({
       child: showMine
           ? const Text('رمزي')
           : TextButton(
-              onPressed: () => onScanned(const CapturedBleSighting(ephemeralUuid: 'fa1a', rssi: -50, timeSlot: 1, observedAtUtcMs: 1)),
+              onPressed: () =>
+                  onScanned(const CapturedBleSighting(ephemeralUuid: 'fa1a', rssi: -50, timeSlot: 1, observedAtUtcMs: 1)),
               child: const Text('محاكاة مسح الرمز'),
             ),
     ),
@@ -398,7 +410,6 @@ AppServices fakeServices({
   if (session != null) s.session.set(session);
   return s;
 }
-
 
 /// Stands in for the camera inside the Today circle: one tap is one finished face scan.
 class FakeFaceRing extends StatelessWidget {

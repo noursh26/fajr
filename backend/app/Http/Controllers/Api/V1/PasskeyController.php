@@ -4,9 +4,9 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
-use App\Models\UserDevice;
 use App\Models\UserPasskey;
 use App\Services\CryptoEnvelopeService;
+use App\Services\DeviceIdentity;
 use App\Services\PostQuantumAuditService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -163,18 +163,7 @@ class PasskeyController extends Controller
         $bleSeedHex = null;
         if (! empty($validated['device_uid']) && ! empty($validated['public_key_ed25519'])) {
             $bleSeedHex = $this->crypto->generateDeviceBleSeed();
-            UserDevice::updateOrCreate(
-                ['device_uid' => $validated['device_uid']],
-                [
-                    'user_id' => $user->id,
-                    'platform' => $validated['platform'] ?? 'android',
-                    'sig_alg' => $validated['sig_alg'] ?? 'ed25519',
-                    'public_key_ed25519' => $validated['public_key_ed25519'],
-                    'ble_ephemeral_seed_encrypted' => $this->crypto->encryptSeed($bleSeedHex),
-                    'last_synced_at' => now()->utc(),
-                    'is_active' => true,
-                ]
-            );
+            $bleSeedHex = app(DeviceIdentity::class)->bind($user, $validated, $bleSeedHex);
         }
 
         $this->audit->record(
@@ -187,7 +176,7 @@ class PasskeyController extends Controller
             ipAddress: $request->ip(),
         );
 
-        $token = $user->createToken($validated['device_uid'] ?? 'passkey')->plainTextToken;
+        $token = $user->createToken($validated['device_uid'] ?? 'passkey', ['*'], now()->addDays(90))->plainTextToken;
 
         return response()->json([
             'token' => $token,
@@ -202,7 +191,7 @@ class PasskeyController extends Controller
                 'mosque_id' => $user->mosque_id,
                 'age_group' => $user->age_group,
                 'trust_score' => $user->effectiveTrustScore(),
-                'is_absolute_trusted' => $user->is_absolute_trusted,
+                'is_absolute_trusted' => $user->hasAbsoluteTrust(),
             ],
         ]);
     }

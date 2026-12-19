@@ -29,23 +29,13 @@ class PostQuantumAuditService
         ?string $ipAddress = null,
     ): AuditChainEntry {
         return DB::transaction(function () use ($action, $payload, $actorId, $mosqueId, $subjectType, $subjectId, $ipAddress) {
+            DB::table('decision_locks')->where('scope', 'audit')->lockForUpdate()->first();
             $previous = AuditChainEntry::query()->latest('id')->lockForUpdate()->first();
             $prevHash = $previous ? $previous->entry_hash_sha3 : str_repeat('0', 64);
 
-            $createdAt = now()->utc();
-            $canonicalPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-            $preimage = implode('|', [
-                $prevHash,
-                $action,
-                (string) ($actorId ?? ''),
-                (string) ($mosqueId ?? ''),
-                (string) ($subjectType ?? ''),
-                (string) ($subjectId ?? ''),
-                $createdAt->toIso8601String(),
-                $canonicalPayload,
-            ]);
-
-            $entryHash = hash('sha3-256', $preimage);
+            $createdAt = now()->utc()->startOfSecond();
+            $identity = [$actorId, $mosqueId];
+            $entryHash = $this->digest([$prevHash, $action, $identity, $subjectType, $subjectId, $createdAt->toIso8601String(), $payload, $ipAddress]);
             $pqcSig = $this->getSigningKey()->sign($entryHash, self::CONTEXT);
 
             return AuditChainEntry::create([
@@ -54,6 +44,7 @@ class PostQuantumAuditService
                 'action' => $action,
                 'subject_type' => $subjectType,
                 'subject_id' => $subjectId,
+                'format_version' => 2, 'identity_snapshot' => $identity,
                 'payload_json' => $payload,
                 'prev_hash_sha3' => $prevHash,
                 'entry_hash_sha3' => $entryHash,
@@ -70,56 +61,63 @@ class PostQuantumAuditService
      *
      * @return array{valid: bool, checked: int, failed_entry_id: int|null, reason: string|null}
      */
+    private function digest(array $fields): string
+    {
+        $sort = function (&$value) use (&$sort) {
+            if (! is_array($value)) {
+                return;
+            }
+            if (! array_is_list($value)) {
+                ksort($value, SORT_STRING);
+            }
+            foreach ($value as &$item) {
+                $sort($item);
+            }
+        };
+        $sort($fields);
+
+        return hash('sha3-256', 'fajr:audit:v2:'.json_encode($fields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
     public function verifyChain(int $limit = 500): array
     {
-        $entries = AuditChainEntry::query()->orderBy('id')->limit($limit)->get();
+        $last = AuditChainEntry::max('id') ?? 0;
+        $query = AuditChainEntry::where('id', '<=', $last);
+        $total = $query->count();
         $vk = $this->getVerificationKey();
-        $expectedPrev = str_repeat('0', 64);
+        $previous = str_repeat('0', 64);
         $checked = 0;
-
-        foreach ($entries as $entry) {
+        foreach ($query->orderBy('id')->limit(max(0, $limit))->cursor() as $row) {
             $checked++;
-
-            if ($entry->prev_hash_sha3 !== $expectedPrev) {
-                return [
-                    'valid' => false,
-                    'checked' => $checked,
-                    'failed_entry_id' => $entry->id,
-                    'reason' => 'Broken SHA3-256 chain link.',
-                ];
-            }
-
-            if ($entry->pqc_signature_b64) {
-                $rawSig = base64_decode($entry->pqc_signature_b64, true);
-                if ($rawSig === false) {
-                    return [
-                        'valid' => false,
-                        'checked' => $checked,
-                        'failed_entry_id' => $entry->id,
-                        'reason' => 'Malformed base64 ML-DSA-65 signature.',
-                    ];
+            $ok = false;
+            try {
+                $timestamp = $row->created_at->copy()->utc()->toIso8601String();
+                if ($row->format_version === 2) {
+                    $identity = $row->identity_snapshot;
+                    $matches = ($row->actor_id === null || $row->actor_id === $identity[0]) &&
+                            ($row->mosque_id === null || $row->mosque_id === $identity[1]);
+                    $hash = $this->digest([$previous, $row->action, $identity, $row->subject_type, $row->subject_id, $timestamp, $row->payload_json, $row->ip_address]);
+                } elseif ($row->format_version === 1) {
+                    $matches = true;
+                    $hash = hash('sha3-256', implode('|', [$previous, $row->action, $row->actor_id, $row->mosque_id, $row->subject_type, $row->subject_id, $timestamp,
+                        json_encode($row->payload_json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)]));
+                } else {
+                    throw new \UnexpectedValueException;
                 }
-
-                $sig = Signature::fromBytes($rawSig);
-                if (! $vk->verify($sig, $entry->entry_hash_sha3, self::CONTEXT)) {
-                    return [
-                        'valid' => false,
-                        'checked' => $checked,
-                        'failed_entry_id' => $entry->id,
-                        'reason' => 'Invalid ML-DSA-65 post-quantum signature.',
-                    ];
-                }
+                $signature = base64_decode((string) $row->pqc_signature_b64, true);
+                $ok = $matches && $row->prev_hash_sha3 === $previous && $row->pqc_alg === 'ML-DSA-65'
+                    && hash_equals($hash, $row->entry_hash_sha3) && $signature &&
+                    $vk->verify(Signature::fromBytes($signature), $hash, self::CONTEXT);
+            } catch (\Throwable) {
+                $ok = false;
             }
-
-            $expectedPrev = $entry->entry_hash_sha3;
+            if (! $ok) {
+                return ['valid' => false, 'checked' => $checked, 'total' => $total, 'complete' => false, 'failed_entry_id' => $row->id, 'reason' => 'Audit content, link or signature could not be verified.'];
+            }
+            $previous = $row->entry_hash_sha3;
         }
 
-        return [
-            'valid' => true,
-            'checked' => $checked,
-            'failed_entry_id' => null,
-            'reason' => null,
-        ];
+        return ['valid' => true, 'checked' => $checked, 'total' => $total, 'complete' => $total === $checked, 'failed_entry_id' => null, 'reason' => null];
     }
 
     public function getVerificationKey(): VerificationKey

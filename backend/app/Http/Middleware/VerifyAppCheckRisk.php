@@ -3,30 +3,36 @@
 namespace App\Http\Middleware;
 
 use Closure;
+use Firebase\JWT\JWK;
+use Firebase\JWT\JWT;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Symfony\Component\HttpFoundation\Response;
 
-/**
- * Non-blocking Firebase App Check (Play Integrity / App Attest) Risk-Score Middleware:
- * - Never hard-blocks Huawei HMS-only or older school devices!
- * - Evaluates the `X-Firebase-AppCheck` header and tags the request with `app_check_tier`:
- *   `strong` | `device` | `unverified` so the Zero-Trust Consensus Engine can weigh risk cleanly.
- */
+/** Only a verified Firebase token earns the device tier. Enforcement is opt-in. */
 class VerifyAppCheckRisk
 {
     public function handle(Request $request, Closure $next): Response
     {
         $token = $request->header('X-Firebase-AppCheck');
-        $enforce = (bool) env('FAJR_APP_CHECK_ENFORCE', false);
+        $enforce = config('fajr.app_check_enforce');
         $tier = 'unverified';
-
-        if (is_string($token) && substr_count($token, '.') === 2) {
-            $parts = explode('.', $token);
-            $payloadJson = base64_decode(strtr($parts[1], '-_', '+/'), true);
-            $claims = is_string($payloadJson) ? json_decode($payloadJson, true) : null;
-
-            if (is_array($claims) && isset($claims['exp']) && (int) $claims['exp'] > time()) {
-                $tier = ($claims['aud'] ?? null) ? 'device' : 'basic';
+        $number = config('fajr.project_number');
+        if (is_string($token) && strlen($token) < 8192 && $number && config('fajr.app_ids')) {
+            try {
+                $jwks = Cache::remember('firebase-appcheck-keys', 21600, fn () => Http::timeout(4)->get('https://firebaseappcheck.googleapis.com/v1/jwks')->throw()->json());
+                $headers = new \stdClass;
+                $claims = JWT::decode($token, JWK::parseKeySet($jwks, 'RS256'), $headers);
+                if (($headers->alg ?? '') === 'RS256' && ($headers->typ ?? '') === 'JWT'
+                    && ($claims->iss ?? '') === "https://firebaseappcheck.googleapis.com/$number"
+                    && in_array("projects/$number", (array) ($claims->aud ?? []), true)
+                    && in_array($claims->sub ?? null, config('fajr.app_ids'), true)
+                    && ($claims->exp ?? 0) > time()) {
+                    $tier = 'device';
+                }
+            } catch (\Throwable) {
+                $tier = 'unverified';
             }
         }
 

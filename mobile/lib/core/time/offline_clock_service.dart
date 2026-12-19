@@ -18,6 +18,15 @@ class FajrDayWindow {
   /// open right now so the flow can be tried without waiting for Fajr. Records
   /// made inside it are flagged and can be purged by the admin.
   final bool isTest;
+  final int? campaignId;
+  final String? attendanceTicket;
+
+  Map<String, dynamic> get proof => {
+        if (attendanceTicket != null) 'attendance_ticket': attendanceTicket,
+        if (attendanceTicket != null) 'campaign_id': campaignId,
+      };
+
+  String get recordDay => campaignId == null ? fajrDate : '${campaignId}_${isTest ? 'practice' : prayer}_$fajrDate';
 
   const FajrDayWindow({
     required this.fajrDate,
@@ -26,9 +35,13 @@ class FajrDayWindow {
     required this.windowClosesUtcMs,
     this.prayer = 'fajr',
     this.isTest = false,
+    this.campaignId,
+    this.attendanceTicket,
   });
 
   factory FajrDayWindow.fromJson(Map<String, dynamic> json) => FajrDayWindow(
+        campaignId: json['campaign_id'] as int?,
+        attendanceTicket: json['attendance_ticket'] as String?,
         fajrDate: json['fajr_date'] as String,
         adhanUtcMs: (json['adhan_utc_ms'] as num).toInt(),
         iqamahUtcMs: (json['iqamah_utc_ms'] as num).toInt(),
@@ -56,9 +69,8 @@ class DoorGpsLock {
   });
 }
 
-/// Offline Tamper-Proof Clock + Door GPS Pre-Lock:
-/// Anchors server UTC to a monotonic stopwatch / uptime baseline and cross-checks
-/// against GNSS Satellite Atomic UTC so changing the phone's wall clock in Airplane Mode fails.
+/// Prefer server time plus monotonic uptime, then compare the platform fix timestamp.
+/// After a reboot, offline time may depend on the device clock until the next sync.
 class OfflineClockService {
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -113,8 +125,7 @@ class OfflineClockService {
     // 3. Last resort fallback if device rebooted offline (cross-checked with GNSS Satellite UTC!)
     final savedDevice = await _storage.read(key: _anchorDeviceKey);
     if (savedServer != null && savedDevice != null) {
-      final drift = DateTime.now().toUtc().millisecondsSinceEpoch -
-          int.parse(savedDevice);
+      final drift = DateTime.now().toUtc().millisecondsSinceEpoch - int.parse(savedDevice);
       if (drift >= 0) {
         return int.parse(savedServer) + drift;
       }
@@ -160,9 +171,32 @@ class OfflineClockService {
       }
 
       // Never use a last-known fix here. It can describe a different visit.
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: LocationSettings(accuracy: LocationAccuracy.high, timeLimit: timeout),
-      );
+      final timer = Stopwatch()..start();
+      Position? best;
+      for (int attempt = 0; attempt < 3; attempt++) {
+        final remaining = timeout - timer.elapsed;
+        if (remaining.inMilliseconds < 300) break;
+        try {
+          final candidate = await Geolocator.getCurrentPosition(
+            locationSettings: LocationSettings(accuracy: LocationAccuracy.best, timeLimit: remaining),
+          );
+          if (candidate.isMocked) {
+            best = candidate;
+            break;
+          }
+          final age = (await currentMonotonicUtcMs() - candidate.timestamp.millisecondsSinceEpoch).abs();
+          if (age <= 30000 &&
+              candidate.accuracy.isFinite &&
+              candidate.accuracy > 0 &&
+              (best == null || best.accuracy > candidate.accuracy)) best = candidate;
+          if (best != null && best.accuracy <= 25) break;
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+        } catch (_) {
+          break;
+        }
+      }
+      final pos = best;
+      if (pos == null) return null;
 
       final monoMs = await currentMonotonicUtcMs();
       final gpsMs = pos.timestamp.toUtc().millisecondsSinceEpoch;
@@ -183,7 +217,6 @@ class OfflineClockService {
   /// Strictly verifies whether we are inside `[Adhan, Adhan + 30 minutes]`.
   bool isInsideStrict30MinWindow(FajrDayWindow window, int nowUtcMs) {
     const graceMs = 30 * 1000;
-    return nowUtcMs >= (window.adhanUtcMs - graceMs) &&
-        nowUtcMs <= (window.windowClosesUtcMs + graceMs);
+    return nowUtcMs >= (window.adhanUtcMs - graceMs) && nowUtcMs <= (window.windowClosesUtcMs + graceMs);
   }
 }

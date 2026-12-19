@@ -18,6 +18,7 @@
 /out/
 /dist-bundle/
 /.app-public-backup/
+/.split-build-*/
 
 # production
 /build

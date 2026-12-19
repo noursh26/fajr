@@ -21,7 +21,12 @@ class _Location extends OfflineClockService {
   Future<DoorGpsLock?> captureDoorGpsPreLock({bool requestPermission = false, Duration timeout = Duration.zero}) async {
     final now = await currentMonotonicUtcMs();
     return DoorGpsLock(
-        latitude: latitude, longitude: 35.9106, gpsSatelliteUtcMs: now, monotonicUtcMs: now, accuracyM: 7, isMockLocation: false);
+        latitude: latitude,
+        longitude: 35.9106,
+        gpsSatelliteUtcMs: now,
+        monotonicUtcMs: now,
+        accuracyM: 7,
+        isMockLocation: false);
   }
 }
 
@@ -69,12 +74,14 @@ void main() {
     final api = HttpFajrBackend(apiBaseUrl: base, crypto: crypto, clock: clock, outbox: queue, dio: dio);
     final session = await api.loginWithPin(identifier: 'offline_roundtrip', pin: '5827');
     final face = demoFace();
-    await api.enrollFace(face);
+    await api.enrollFace(face, pin: '5827');
     await api.refreshSession(session);
     offline = true;
     final schedule = await api.cachedSchedule();
     expect(schedule.length, 30);
     expect(schedule.first.isTest, isTrue);
+    expect(schedule.first.attendanceTicket, isNotEmpty);
+    expect(schedule.first.campaignId, isNotNull);
     final engine = DeviceCheckinEngine(crypto: crypto, clock: clock, mesh: _NoBle(crypto), outbox: queue);
     Future<void> prepare() async {
       await engine.probe(mosqueId: session.mosqueId, userId: session.userId);
@@ -93,7 +100,9 @@ void main() {
     expect(blocked, 1);
     expect(await queue.pendingOutboxCount(), 1);
     offline = false;
-    final report = await queue.flushOutboxDetailed();
+    final reports = await Future.wait([queue.flushOutboxDetailed(), queue.flushOutboxDetailed()]);
+    final report = reports.singleWhere((r) => r.selfOutcome != null);
+    expect(reports.fold<int>(0, (n, r) => n + r.syncedRecords), 1);
     expect(report.selfOutcome?.isApproved, isTrue, reason: report.selfOutcome?.rejectionReason);
     expect(await queue.pendingOutboxCount(), 0);
     await api.refreshSession(session);

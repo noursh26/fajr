@@ -119,6 +119,16 @@ void main() {
         isTrue);
   });
 
+  test('only an owned queued GPS check-in allows assistance while offline', () async {
+    await queue.enqueueOutboxPayload(idempotencyKey: key, payload: payload);
+    expect(await queue.hasQueuedLocationProof(7, day), isTrue);
+    expect(await queue.hasQueuedLocationProof(8, day), isFalse);
+    await queue.enqueueOutboxPayload(idempotencyKey: 'self_7_practice_$day', payload: {
+      'self_checkin': {'primary_method': 'peer_qr'}
+    });
+    expect(await queue.hasQueuedLocationProof(7, 'practice_$day'), isFalse);
+  });
+
   test('account changes isolate queued records, including the recorder of an assisted check-in', () async {
     await queue.enqueueOutboxPayload(idempotencyKey: key, payload: payload);
     await queue.enqueueOutboxPayload(idempotencyKey: 'assist_7_13_$day', payload: {
@@ -201,7 +211,8 @@ void main() {
         }
       ],
     };
-    HttpFajrBackend backend() => HttpFajrBackend(apiBaseUrl: base, crypto: crypto, dio: dio, clock: OfflineClockService(), outbox: queue);
+    HttpFajrBackend backend() =>
+        HttpFajrBackend(apiBaseUrl: base, crypto: crypto, dio: dio, clock: OfflineClockService(), outbox: queue);
     final first = backend();
     await first.refreshSession((await first.restoreSession())!);
     await crypto.saveSelfFaceCentroid(7, [1, 0], 'test');

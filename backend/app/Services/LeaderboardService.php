@@ -21,8 +21,8 @@ class LeaderboardService
     public function getStudentLeaderboard(Campaign $campaign, ?int $mosqueId = null, int $limit = 50): array
     {
         $query = StreakState::query()
-            ->where('campaign_id', $campaign->id)
-            ->with(['student:id,name,mosque_id,age_group,trust_score,is_absolute_trusted', 'student.mosque:id,name']);
+            ->where('campaign_id', $campaign->id)->whereHas('student', fn ($q) => $q->where('role', User::ROLE_STUDENT)->where('status', 'active'))
+            ->with(['student:id,name,mosque_id,age_group,status,trust_score,is_absolute_trusted,slashed_until,trust_override_expires_at,trust_override_score', 'student.mosque:id,name']);
 
         if ($mosqueId !== null) {
             $query->whereHas('student', fn ($q) => $q->where('mosque_id', $mosqueId));
@@ -73,7 +73,7 @@ class LeaderboardService
 
         $attendanceSums = StreakState::query()
             ->where('streak_states.campaign_id', $campaign->id)
-            ->join('users', 'users.id', '=', 'streak_states.student_id')
+            ->join('users', 'users.id', '=', 'streak_states.student_id')->where('users.role', User::ROLE_STUDENT)->where('users.status', 'active')
             ->select('users.mosque_id', DB::raw('SUM(streak_states.approved_days) as days_sum'), DB::raw('SUM(streak_states.total_points) as points_sum'))
             ->groupBy('users.mosque_id')
             ->get()

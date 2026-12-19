@@ -39,7 +39,7 @@ void fajrBackgroundDispatcher() {
       if (report.selfOutcome != null) {
         await DeviceCheckinEngine.persistSyncedSelfOutcome(userId: userId, outcome: report.selfOutcome!);
       }
-      return true;
+      return await outbox.pendingOutboxCount() == 0;
     } catch (_) {
       return false;
     }
@@ -68,7 +68,8 @@ void main() {
     backend: backend,
     checkin: DeviceCheckinEngine(crypto: crypto, clock: clock, mesh: mesh, outbox: outbox),
     passkeys: PasskeyCoordinator(backend: backend, vault: DevicePasskeyVault()),
-    scanFace: (context, {required mode, required title, validator}) => scanFace(context, mode: mode, title: title, validator: validator),
+    scanFace: (context, {required mode, required title, validator}) =>
+        scanFace(context, mode: mode, title: title, validator: validator),
     peerQrRing: (context, {required session, required showMine, required onScanned}) => PeerQrRing(
       crypto: crypto,
       clock: clock,

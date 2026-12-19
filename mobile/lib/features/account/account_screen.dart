@@ -45,7 +45,8 @@ class _AccountScreenState extends State<AccountScreen> {
         await services.passkeys.create(session);
         if (mounted) showFajrToast(context, 'تمت إضافة مفتاح المرور لهذا الهاتف', icon: Icons.fingerprint_rounded);
       } else {
-        final ok = await _confirm('إزالة مفتاح المرور؟', 'ستحتاج اسم المستخدم والرمز السري لتسجيل الدخول على هذا الهاتف.', 'إزالة');
+        final ok =
+            await _confirm('إزالة مفتاح المرور؟', 'ستحتاج اسم المستخدم والرمز السري لتسجيل الدخول على هذا الهاتف.', 'إزالة');
         if (ok != true) return;
         final remote = await services.backend.listPasskeys();
         for (final k in remote) {
@@ -68,7 +69,23 @@ class _AccountScreenState extends State<AccountScreen> {
     final capture = await services.scanFace(context, mode: FaceScanMode.enroll, title: 'تحديث بصمة الوجه');
     if (capture == null || !mounted) return;
     try {
-      await services.backend.enrollFace(capture);
+      String input = '';
+      final pin = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+                  title: const Text('أكّد رمزك السري'),
+                  content: TextField(
+                      autofocus: true,
+                      keyboardType: TextInputType.number,
+                      obscureText: true,
+                      onChanged: (v) => input = v,
+                      onSubmitted: (v) => Navigator.pop(ctx, v)),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, input), child: const Text('تحديث الوجه'))
+                  ]));
+      if (pin == null || pin.isEmpty || owner.token != services.session.session?.token) return;
+      await services.backend.enrollFace(capture, pin: pin);
       if (owner.token != services.session.session?.token) return;
       await services.checkin.saveOwnFace(capture, userId: owner.userId);
       if (mounted) showFajrToast(context, 'تم تحديث بصمة الوجه', icon: Icons.face_rounded);
@@ -92,7 +109,8 @@ class _AccountScreenState extends State<AccountScreen> {
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('إلغاء')),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(action, style: TextStyle(color: destructive ? FajrPalette.of(ctx).danger : null, fontWeight: FontWeight.w700)),
+            child: Text(action,
+                style: TextStyle(color: destructive ? FajrPalette.of(ctx).danger : null, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -116,7 +134,8 @@ class _AccountScreenState extends State<AccountScreen> {
 
   Future<void> _delete() async {
     final services = context.services;
-    final ok = await _confirm('حذف الحساب نهائياً؟', 'تُحذف بياناتك وبصمة وجهك المشفّرة ونقاطك ولا يمكن التراجع.', 'حذف نهائي');
+    final ok =
+        await _confirm('حذف الحساب نهائياً؟', 'تُحذف بياناتك وبصمة وجهك المشفّرة ونقاطك ولا يمكن التراجع.', 'حذف نهائي');
     if (ok != true || !mounted || _leaving) return;
     setState(() => _leaving = true);
     try {
@@ -172,17 +191,25 @@ class _AccountScreenState extends State<AccountScreen> {
               subtitle: _passkey == null ? 'ادخل ببصمتك بدل الرمز' : 'مفعّل على هذا الهاتف',
               trailing: _passkeyBusy
                   ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator.adaptive(strokeWidth: 2))
-                  : StatusPill(label: _passkey == null ? 'إضافة' : 'مفعّل', color: _passkey == null ? p.accentText : p.success),
+                  : StatusPill(
+                      label: _passkey == null ? 'إضافة' : 'مفعّل', color: _passkey == null ? p.accentText : p.success),
               onTap: _passkeyBusy ? null : _togglePasskey,
             ),
-            GroupedRow(icon: Icons.face_rounded, title: 'بصمة الوجه', subtitle: 'أعد التسجيل إذا تغيّر مظهرك', onTap: _reEnrollFace),
+            GroupedRow(
+                icon: Icons.face_rounded, title: 'بصمة الوجه', subtitle: 'أعد التسجيل إذا تغيّر مظهرك', onTap: _reEnrollFace),
           ]),
         ),
         const SizedBox(height: Gap.lg),
         FadeSlideIn(
           index: 2,
-          child: GroupedSection(header: 'الحضور', footer: 'السفر أو المرض لا يكسر سلسلتك إذا وافق المشرف على العذر.', children: [
-            GroupedRow(icon: Icons.beach_access_rounded, iconColor: p.info, title: 'طلب عذر ليوم', subtitle: 'سفر، مرض، ظرف عائلي', onTap: _requestExcuse),
+          child:
+              GroupedSection(header: 'الحضور', footer: 'السفر أو المرض لا يكسر سلسلتك إذا وافق المشرف على العذر.', children: [
+            GroupedRow(
+                icon: Icons.beach_access_rounded,
+                iconColor: p.info,
+                title: 'طلب عذر ليوم',
+                subtitle: 'سفر، مرض، ظرف عائلي',
+                onTap: _requestExcuse),
           ]),
         ),
         const SizedBox(height: Gap.lg),
@@ -215,7 +242,12 @@ class _AccountScreenState extends State<AccountScreen> {
           index: 5,
           child: GroupedSection(children: [
             GroupedRow(icon: Icons.logout_rounded, title: 'تسجيل الخروج', onTap: _logout, showChevron: false),
-            GroupedRow(icon: Icons.delete_forever_rounded, title: 'حذف الحساب', destructive: true, onTap: _delete, showChevron: false),
+            GroupedRow(
+                icon: Icons.delete_forever_rounded,
+                title: 'حذف الحساب',
+                destructive: true,
+                onTap: _delete,
+                showChevron: false),
           ]),
         ),
       ],
@@ -237,7 +269,8 @@ class _PhotoCredits extends StatelessWidget {
       children: [
         Text('صور المساجد', style: t.titleLarge),
         const SizedBox(height: Gap.xs),
-        Text('صور من ويكيميديا كومنز، مستخدمة وفق رخص المشاع الإبداعي المذكورة.', style: t.bodyMedium?.copyWith(color: p.secondaryLabel)),
+        Text('صور من ويكيميديا كومنز، مستخدمة وفق رخص المشاع الإبداعي المذكورة.',
+            style: t.bodyMedium?.copyWith(color: p.secondaryLabel)),
         const SizedBox(height: Gap.md),
         for (final c in BrandArt.credits)
           Padding(
@@ -271,7 +304,11 @@ class _ExcuseSheet extends StatefulWidget {
 }
 
 class _ExcuseSheetState extends State<_ExcuseSheet> {
-  static const _reasons = [('travel', 'سفر', Icons.flight_rounded), ('sick', 'مرض', Icons.sick_rounded), ('family', 'ظرف عائلي', Icons.family_restroom_rounded)];
+  static const _reasons = [
+    ('travel', 'سفر', Icons.flight_rounded),
+    ('sick', 'مرض', Icons.sick_rounded),
+    ('family', 'ظرف عائلي', Icons.family_restroom_rounded)
+  ];
   String _kind = 'travel';
   final _note = TextEditingController();
   bool _busy = false;

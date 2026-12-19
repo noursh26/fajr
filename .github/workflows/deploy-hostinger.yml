@@ -32,7 +32,7 @@ jobs:
       mobile: ${{ steps.filter.outputs.mobile }}
       any: ${{ steps.filter.outputs.any }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
 
@@ -106,17 +106,17 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup PHP 8.4
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: "8.4"
           extensions: mbstring, pdo_sqlite, pdo_mysql, sodium, intl, bcmath
           coverage: none
 
       - name: Cache Composer packages
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.composer/cache/files
           key: composer-${{ runner.os }}-php84-${{ hashFiles('backend/composer.lock') }}
@@ -151,6 +151,7 @@ jobs:
           php artisan migrate:fresh --seed --force
           php artisan migrate:rollback --step=1 --force
           php artisan migrate --force
+          APP_ENV=testing php vendor/bin/phpunit --no-progress
 
   build-admin:
     name: Build Static Next.js 16 Admin & Download Page
@@ -161,23 +162,14 @@ jobs:
       run:
         working-directory: admin
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js 24 (with npm cache)
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: admin/package-lock.json
-
-      - name: Cache Next.js build cache
-        uses: actions/cache@v6
-        with:
-          path: admin/.next/cache
-          key: nextjs-prod-${{ runner.os }}-${{ hashFiles('admin/package-lock.json') }}-${{ hashFiles('admin/src/**') }}
-          restore-keys: |
-            nextjs-prod-${{ runner.os }}-${{ hashFiles('admin/package-lock.json') }}-
-            nextjs-prod-${{ runner.os }}-
 
       - name: Install npm dependencies
         run: npm ci --prefer-offline
@@ -187,14 +179,13 @@ jobs:
           NEXT_STATIC_EXPORT: "true"
           NEXT_PUBLIC_API_BASE_URL: "/api/v1"
           ADMIN_SECRET_PATH: ${{ secrets.ADMIN_SECRET_PATH }}
-          ADMIN_GATE_KEY: ${{ secrets.ADMIN_GATE_KEY }}
         run: node scripts/build-split.mjs
 
       - name: Package combined static artifact
         run: tar -czf ../admin-dist.tar.gz -C dist-bundle .
 
       - name: Upload static admin artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: admin-static-dist
           path: admin-dist.tar.gz
@@ -209,22 +200,22 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Flutter (stable + SDK cache)
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
           cache: true
 
       - name: Cache Dart Pub packages
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.pub-cache
           key: pub-${{ runner.os }}-${{ hashFiles('mobile/pubspec.yaml') }}
@@ -232,13 +223,13 @@ jobs:
             pub-${{ runner.os }}-
 
       - name: Cache Android NDK (avoids 90s re-download/unzip)
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /usr/local/lib/android/sdk/ndk
           key: android-ndk-${{ runner.os }}-v1
 
       - name: Setup Gradle with official Build & Dependency Cache
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           gradle-home-cache-cleanup: true
 
@@ -268,6 +259,7 @@ jobs:
       - name: Analyze, test & build signed Release APK
         env:
           API_URL: ${{ vars.FAJR_API_URL || 'https://api.example.com/api/v1' }}
+          RELEASE_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
           BUILD_NUM: ${{ github.run_number }}
         run: |
           set -euo pipefail
@@ -293,7 +285,9 @@ jobs:
           ZIPALIGN=$(find "$SDK_ROOT/build-tools" -name zipalign | sort -V | tail -n 1)
           VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")
           echo "$VERIFY_OUT"
-          echo "$VERIFY_OUT" | grep -q "CN=Fajr Men" || { echo "ERROR: APK is NOT signed with Fajr Men Release keystore!" >&2; exit 1; }
+          EXPECTED=$(printf '%s' "$RELEASE_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          ACTUAL=$(printf '%s\n' "$VERIFY_OUT" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ && "$ACTUAL" == "$EXPECTED" ]] || { echo "Unexpected release signing certificate"; exit 1; }
           echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" || { echo "ERROR: APK missing v2 signature!" >&2; exit 1; }
           echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" || { echo "ERROR: APK missing v3 signature!" >&2; exit 1; }
           "$ZIPALIGN" -c -P 16 4 "$APK_SRC" || { echo "ERROR: APK failed 16KB page alignment check!" >&2; exit 1; }
@@ -333,14 +327,14 @@ jobs:
           PYEOF
 
       - name: Upload signed Release APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fajr-release-apk
           path: apk-dist/
           retention-days: 14
 
       - name: Upload Dart debug symbols (to decode obfuscated crash traces)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fajr-debug-symbols-${{ github.run_number }}
           path: mobile/build/debug-symbols/
@@ -368,14 +362,14 @@ jobs:
     steps:
       - name: Download verified static admin artifact
         if: needs.detect-changes.outputs.admin == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: admin-static-dist
           path: .
 
       - name: Download signed Release APK bundle
         if: needs.detect-changes.outputs.mobile == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: fajr-release-apk
           path: apk-dist
@@ -436,14 +430,13 @@ jobs:
               "${SSH_USER}@${SSH_HOST}:${APP_DIR}/.deploy-tmp/apk/"
           fi
 
-      - name: Atomic remote deploy on Hostinger (smart Composer cache & zero-downtime swap)
+      - name: Stage, verify and publish with rollback on remote failure
         env:
           SSH_HOST: ${{ secrets.HOSTINGER_SSH_HOST }}
           SSH_PORT: ${{ secrets.HOSTINGER_SSH_PORT }}
           SSH_USER: ${{ secrets.HOSTINGER_SSH_USER }}
           APP_DIR: ${{ secrets.HOSTINGER_APP_DIR }}
           PUBLIC_HTML_DIR: ${{ secrets.HOSTINGER_PUBLIC_HTML_DIR }}
-          ADMIN_GATE_KEY: ${{ secrets.ADMIN_GATE_KEY }}
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_BACKEND: ${{ needs.detect-changes.outputs.backend }}
           DEPLOY_ADMIN: ${{ needs.detect-changes.outputs.admin }}
@@ -472,75 +465,82 @@ jobs:
           fi
           COMPOSER_BIN="$(command -v composer || echo /usr/local/bin/composer)"
 
-          echo "[deploy] Syncing repository to verified commit ${DEPLOY_SHA}..."
+          umask 027
+          [[ "$APP_DIR" = /* && "$PUBLIC_HTML_DIR" = /* && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           cd "$APP_DIR"
+          APP_DIR=$(pwd -P)
+          PUBLIC_HTML_DIR=$(realpath -e "$PUBLIC_HTML_DIR")
+          [[ "$APP_DIR" != / && "$PUBLIC_HTML_DIR" != / && "$APP_DIR" != "$PUBLIC_HTML_DIR" ]]
+          command -v rsync >/dev/null
           git fetch --depth 1 origin "$DEPLOY_SHA"
-          git reset --hard FETCH_HEAD
-
-          if [ "$DEPLOY_BACKEND" = "true" ]; then
-            echo "[deploy] Updating Laravel 13 backend with PHP $($PHP_BIN -r 'echo PHP_VERSION;')..."
-            cd "$APP_DIR/backend"
-            test -f .env || { echo "[deploy] ERROR: missing production .env" >&2; exit 1; }
-            if [ -n "${ADMIN_GATE_KEY:-}" ]; then
-              if grep -q '^FAJR_ADMIN_GATE_KEY=' .env; then
-                sed -i "s|^FAJR_ADMIN_GATE_KEY=.*|FAJR_ADMIN_GATE_KEY=${ADMIN_GATE_KEY}|" .env
-              else
-                printf '\nFAJR_ADMIN_GATE_KEY=%s\n' "${ADMIN_GATE_KEY}" >> .env
+          test "$(git rev-parse FETCH_HEAD)" = "$DEPLOY_SHA"
+          JOB=$(mktemp -d "$APP_DIR/.deploy-tmp/release.XXXXXXXX")
+          git archive "$DEPLOY_SHA" backend infra/hostinger | tar -xf - -C "$JOB"
+          LIVE="$APP_DIR/backend"
+          STAGE_DIR="$JOB/public"
+          BACKUP="$JOB/previous"
+          mkdir -p "$STAGE_DIR" "$BACKUP"
+          BACKEND_FILTER=(--exclude='/.env*' --exclude='/storage/' --exclude='/bootstrap/cache/' --exclude='/database/*.sqlite*')
+          if [ "$DEPLOY_ADMIN" = true ]; then
+            tar -xzf "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" -C "$STAGE_DIR"
+            cp "$JOB/infra/hostinger/laravel-api.php" "$STAGE_DIR/laravel-api.php"
+            cp "$JOB/infra/hostinger/public_html.htaccess" "$STAGE_DIR/.htaccess"
+            for file in index.html privacy/index.html download/index.html laravel-api.php .htaccess; do
+              test -s "$STAGE_DIR/$file"
+            done
+            chmod -R u+rwX,go+rX "$STAGE_DIR"
+            rsync -a --exclude='/downloads/' "$PUBLIC_HTML_DIR/" "$BACKUP/public/"
+          fi
+          if [ "$DEPLOY_BACKEND" = true ]; then
+            test -s "$LIVE/.env"
+            test -s "$LIVE/artisan"
+            cd "$JOB/backend"
+            mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
+            COMPOSER_MEMORY_LIMIT=-1 COMPOSER_MAX_PARALLEL_PROCESSES=1 COMPOSER_MAX_PARALLEL_HTTP=2 \
+              "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+            "$PHP_BIN" "$COMPOSER_BIN" check-platform-reqs --no-dev
+            ln -s "$LIVE/.env" .env
+            "$PHP_BIN" artisan route:list > /dev/null
+            rsync -a "${BACKEND_FILTER[@]}" "$LIVE/" "$BACKUP/backend/"
+          fi
+          restore_previous() {
+            local rc=$?
+            trap - EXIT
+            if [ "$rc" -ne 0 ]; then
+              echo "[deploy] Restoring application files. Review database migration state before retrying." >&2
+              if [ "$DEPLOY_ADMIN" = true ]; then
+                rsync -a --delete-delay --exclude='/downloads/' "$BACKUP/public/" "$PUBLIC_HTML_DIR/"
+              fi
+              if [ "$DEPLOY_BACKEND" = true ]; then
+                rsync -a --delete-delay "${BACKEND_FILTER[@]}" "$BACKUP/backend/" "$LIVE/"
+                cd "$LIVE"
+                "$PHP_BIN" artisan config:clear
+                "$PHP_BIN" artisan route:clear
+                "$PHP_BIN" artisan event:clear
+                "$PHP_BIN" artisan package:discover
+                "$PHP_BIN" artisan up
               fi
             fi
-            chmod 600 .env
-            mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
-            chmod -R 775 storage bootstrap/cache
-
-            LOCK_SHA=$(sha256sum composer.lock | awk '{print $1}')
-            PREV_SHA=$(cat .last_composer_lock.sha256 2>/dev/null || true)
-            if [ ! -f vendor/autoload.php ] || [ "$LOCK_SHA" != "$PREV_SHA" ]; then
-              echo "[deploy] composer.lock changed — installing production dependencies..."
-              COMPOSER_MEMORY_LIMIT=-1 \
-              COMPOSER_MAX_PARALLEL_PROCESSES=1 \
-              COMPOSER_MAX_PARALLEL_HTTP=2 \
-              "$PHP_BIN" "$COMPOSER_BIN" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
-              echo "$LOCK_SHA" > .last_composer_lock.sha256
-            else
-              echo "[deploy] composer.lock unchanged — skipping Composer install (fast path)!"
-            fi
-
+            exit "$rc"
+          }
+          trap restore_previous EXIT
+          if [ "$DEPLOY_BACKEND" = true ]; then
+            cd "$LIVE"
+            "$PHP_BIN" artisan down --retry=60
             "$PHP_BIN" artisan config:clear
             "$PHP_BIN" artisan route:clear
+            "$PHP_BIN" artisan event:clear
+            rsync -a --delay-updates --delete-delay "${BACKEND_FILTER[@]}" "$JOB/backend/" "$LIVE/"
+            "$PHP_BIN" artisan package:discover
             "$PHP_BIN" artisan migrate --force
-            "$PHP_BIN" artisan optimize:clear
+            "$PHP_BIN" artisan fajr:reconcile-points
             "$PHP_BIN" artisan config:cache
             "$PHP_BIN" artisan route:cache
             "$PHP_BIN" artisan event:cache
-
-            echo "[deploy] Verifying ML-DSA-65 + SHA3-256 audit chain integrity..."
-            AUDIT_JSON=$("$PHP_BIN" artisan tinker --execute='echo json_encode(app(\App\Services\PostQuantumAuditService::class)->verifyChain());')
-            echo "[deploy] Audit result: $AUDIT_JSON"
-            echo "$AUDIT_JSON" | grep -q '"valid":true' || { echo "[deploy] ERROR: PQC audit chain verification failed!" >&2; exit 1; }
+            "$PHP_BIN" artisan fajr:verify-audit
           fi
-
-          if [ "$DEPLOY_ADMIN" = "true" ]; then
-            echo "[deploy] Staging and publishing static Next.js Admin + Download Page + LiteSpeed bridge..."
-            STAGE_DIR="$APP_DIR/.deploy-tmp/stage-${DEPLOY_SHA}"
-            rm -rf "$STAGE_DIR"
-            mkdir -p "$STAGE_DIR"
-            tar -xzf "$APP_DIR/.deploy-tmp/admin-dist.tar.gz" -C "$STAGE_DIR"
-            cp "$APP_DIR/infra/hostinger/laravel-api.php" "$STAGE_DIR/laravel-api.php"
-            cp "$APP_DIR/infra/hostinger/public_html.htaccess" "$STAGE_DIR/.htaccess"
-
-            test -f "$STAGE_DIR/index.html"
-            test -f "$STAGE_DIR/privacy/index.html"
-            test -f "$STAGE_DIR/download/index.html"
-            test -f "$STAGE_DIR/laravel-api.php"
-            test -f "$STAGE_DIR/.htaccess"
-
-            if command -v rsync >/dev/null 2>&1; then
-              rsync -a --delete --exclude='downloads' "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
-            else
-              find "$PUBLIC_HTML_DIR" -mindepth 1 -maxdepth 1 ! -name 'downloads' -exec rm -rf {} +
-              cp -a "$STAGE_DIR/." "$PUBLIC_HTML_DIR/"
-            fi
-            rm -rf "$STAGE_DIR" "$APP_DIR/.deploy-tmp/admin-dist.tar.gz"
+          if [ "$DEPLOY_ADMIN" = true ]; then
+            rsync -a --delay-updates --delete-delay --exclude='/downloads/' "$STAGE_DIR/" "$PUBLIC_HTML_DIR/"
           fi
 
           if [ "$DEPLOY_MOBILE" = "true" ]; then
@@ -560,6 +560,12 @@ jobs:
             rm -rf "$APP_DIR/.deploy-tmp/apk"
           fi
 
+          if [ "$DEPLOY_BACKEND" = true ]; then
+            cd "$LIVE"
+            "$PHP_BIN" artisan up
+          fi
+          trap - EXIT
+          printf '%s\n' "$DEPLOY_SHA" > "$APP_DIR/.last-release"
           echo "[deploy] Completed cleanly for ${DEPLOY_SHA} (backend=${DEPLOY_BACKEND}, admin=${DEPLOY_ADMIN}, mobile=${DEPLOY_MOBILE})."
           REMOTE_EOF
 
@@ -568,7 +574,7 @@ jobs:
             rc=0
             ssh "${SSH_OPTS[@]}" \
               "${SSH_USER}@${SSH_HOST}" \
-              "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' ADMIN_GATE_KEY='${ADMIN_GATE_KEY}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" < "$REMOTE_SCRIPT" || rc=$?
+              "APP_DIR='${APP_DIR}' PUBLIC_HTML_DIR='${PUBLIC_HTML_DIR}' DEPLOY_SHA='${DEPLOY_SHA}' DEPLOY_BACKEND='${DEPLOY_BACKEND}' DEPLOY_ADMIN='${DEPLOY_ADMIN}' DEPLOY_MOBILE='${DEPLOY_MOBILE}' VERSIONED_APK='${VERSIONED_APK}' bash -s" < "$REMOTE_SCRIPT" || rc=$?
             if [ "$rc" -eq 0 ]; then
               break
             fi

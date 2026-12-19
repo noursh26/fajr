@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Points\PointsLedgerService;
-
 use App\Http\Controllers\Controller;
 use App\Models\AuditChainEntry;
 use App\Models\Campaign;
@@ -51,11 +50,11 @@ class AdminDashboardController extends Controller
         $totalMosques = Mosque::where('status', 'active')->count();
         $totalStudents = User::where('role', User::ROLE_STUDENT)->where('status', 'active')->count();
         $totalCoordinators = User::where('role', User::ROLE_COORDINATOR)->where('status', 'active')->count();
-        $absoluteTrustedCount = User::where('is_absolute_trusted', true)->where('status', 'active')->count();
+        $absoluteTrustedCount = User::query()->absoluteNow()->count();
 
-        $todayApproved = Checkin::whereDate('fajr_date', $today)->where('status', Checkin::STATUS_APPROVED)->count();
-        $awaitingQuorum = Checkin::where('status', Checkin::STATUS_AWAITING_QUORUM)->count();
-        $disputedCount = Checkin::where('status', Checkin::STATUS_DISPUTED)->count();
+        $todayApproved = Checkin::where('is_test', false)->whereDate('fajr_date', $today)->where('status', Checkin::STATUS_APPROVED)->count();
+        $awaitingQuorum = Checkin::where('is_test', false)->whereIn('status', [Checkin::STATUS_AWAITING_QUORUM, Checkin::STATUS_PROVISIONAL, Checkin::STATUS_PENDING_REVIEW])->count();
+        $disputedCount = Checkin::where('is_test', false)->where('status', Checkin::STATUS_DISPUTED)->count();
         $sybilRejectedTotal = (int) MosqueQuorumRun::sum('sybil_islands_rejected');
 
         $recentQuorums = MosqueQuorumRun::with('mosque:id,name,city')
@@ -96,16 +95,17 @@ class AdminDashboardController extends Controller
     {
         $this->assertSuperAdmin($request);
 
+        $minutes = (int) (Campaign::where('status', 'active')->latest('id')->value('checkin_window_minutes') ?? 45);
         $mosques = Mosque::query()
             ->withCount([
                 'users as students_count' => fn ($q) => $q->where('role', User::ROLE_STUDENT),
-                'users as absolute_anchors_count' => fn ($q) => $q->where('is_absolute_trusted', true),
+                'users as absolute_anchors_count' => fn ($q) => $q->absoluteNow(),
             ])
             ->orderBy('id')
             ->get()
-            ->map(function (Mosque $m) {
+            ->map(function (Mosque $m) use ($minutes) {
                 $today = CarbonImmutable::now($m->timezone ?: 'Asia/Amman')->toDateString();
-                $window = $this->prayerTimes->getFajrWindowForDate($m, $today, 30);
+                $window = $this->prayerTimes->getFajrWindowForDate($m, $today, $minutes);
 
                 return array_merge($m->toArray(), [
                     'today_fajr_window' => [
@@ -212,6 +212,12 @@ class AdminDashboardController extends Controller
             'status' => ['sometimes', 'in:draft,active,archived'],
         ]);
 
+        $start = CarbonImmutable::parse($validated['starts_at'] ?? $campaign->starts_at)->startOfDay();
+        $end = CarbonImmutable::parse($validated['ends_at'] ?? $campaign->ends_at)->startOfDay();
+        abort_if($end->lt($start), 422, 'نهاية الحملة تسبق البداية.');
+        if (($validated['status'] ?? null) === 'active') {
+            Campaign::where('status', 'active')->whereKeyNot($campaign->id)->update(['status' => 'archived']);
+        }
         $campaign->update($validated);
 
         $this->audit->record(
@@ -247,12 +253,14 @@ class AdminDashboardController extends Controller
             'decision' => ['required', 'in:approved,rejected'],
         ]);
 
+        abort_unless($freeze->status === 'pending', 409, 'سبق البت في هذا الطلب.');
         $freeze->update([
             'status' => $validated['decision'],
             'reviewed_by' => $admin->id,
             'reviewed_at' => now()->utc(),
         ]);
 
+        app(PointsLedgerService::class)->recalculateStudent($freeze->student, $freeze->campaign);
         $this->audit->record(
             action: 'streak_freeze_'.$validated['decision'],
             payload: [
@@ -278,8 +286,7 @@ class AdminDashboardController extends Controller
         $rows = Checkin::query()
             ->with(['student:id,name,short_code,age_group', 'checkedInMosque:id,name'])
             ->latest('fajr_date')
-            ->limit(2000)
-            ->get();
+            ->where('is_test', false)->orderByDesc('id')->lazy(500);
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
@@ -287,7 +294,11 @@ class AdminDashboardController extends Controller
             fwrite($out, "\xEF\xBB\xBF");
             fputcsv($out, ['التاريخ', 'الطالب', 'الكود', 'الفئة', 'المسجد', 'الطريقة', 'الثقة %', 'مبكر', 'النقاط', 'الحالة']);
             foreach ($rows as $r) {
-                fputcsv($out, [
+                fputcsv($out, array_map(static function ($value) {
+                    $s = (string) $value;
+
+                    return preg_match('/^(?:[\x00-\x20]*[=+@\-]|\t|\r|\n)/u', $s) ? "'".$s : $s;
+                }, [
                     $r->fajr_date,
                     $r->student?->name ?? '',
                     $r->student?->short_code ?? '',
@@ -298,7 +309,7 @@ class AdminDashboardController extends Controller
                     $r->is_early ? 'نعم' : 'لا',
                     $r->points_awarded,
                     $r->status,
-                ]);
+                ]), ',', '"', '');
             }
             fclose($out);
         }, 'fajr-attendance-'.now()->toDateString().'.csv', [
@@ -328,13 +339,12 @@ class AdminDashboardController extends Controller
         $users = $query
             ->orderByDesc('is_absolute_trusted')
             ->orderByDesc('trust_score')
-            ->limit(500)
-            ->get()
+            ->orderBy('id')->forPage(max(1, $request->integer('page', 1)), 500)->get()
             ->map(fn (User $u) => array_merge($u->toArray(), [
-                'effective_trust_score' => $u->effectiveTrustScore(),
+                'is_absolute_trusted' => $u->hasAbsoluteTrust(), 'effective_trust_score' => $u->effectiveTrustScore(),
             ]));
 
-        return response()->json(['users' => $users]);
+        return response()->json(['users' => $users, 'page_size' => 500, 'has_more' => $users->count() === 500]);
     }
 
     public function storeUser(Request $request): JsonResponse
@@ -403,16 +413,12 @@ class AdminDashboardController extends Controller
             'slashed_until' => $user->slashed_until?->toIso8601String(),
         ];
 
-        if (array_key_exists('trust_score', $validated) && $validated['trust_score'] !== null) {
+        $temporary = ! empty($validated['expires_at']);
+        $user->trust_override_score = $temporary && isset($validated['trust_score']) ? round((float) $validated['trust_score'], 4) : null;
+        if (! $temporary && isset($validated['trust_score'])) {
             $user->trust_score = round((float) $validated['trust_score'], 4);
         }
-
-        if (array_key_exists('is_absolute_trusted', $validated) && $validated['is_absolute_trusted'] !== null) {
-            $user->is_absolute_trusted = (bool) $validated['is_absolute_trusted'];
-            if ($user->is_absolute_trusted) {
-                $user->trust_score = 1.0000;
-            }
-        }
+        $user->is_absolute_trusted = (bool) ($validated['is_absolute_trusted'] ?? false);
 
         if (! empty($validated['clear_slash'])) {
             $user->slashed_until = null;
@@ -433,7 +439,6 @@ class AdminDashboardController extends Controller
             action: $action,
             payload: [
                 'target_user_id' => $user->id,
-                'target_user_name' => $user->name,
                 'before' => $before,
                 'after' => [
                     'trust_score' => (float) $user->trust_score,
@@ -451,7 +456,7 @@ class AdminDashboardController extends Controller
 
         return response()->json([
             'user' => array_merge($user->fresh()->toArray(), [
-                'effective_trust_score' => $user->effectiveTrustScore(),
+                'is_absolute_trusted' => $user->hasAbsoluteTrust(), 'effective_trust_score' => $user->effectiveTrustScore(),
             ]),
             'audit_entry_hash_sha3' => $entry->entry_hash_sha3,
             'pqc_alg' => $entry->pqc_alg,
@@ -470,6 +475,7 @@ class AdminDashboardController extends Controller
             'reason' => ['required', 'string', 'min:3', 'max:255'],
         ]);
 
+        abort_unless($checkin->status === Checkin::STATUS_DISPUTED, 409, 'سجل الحضور غير معترض عليه أو سبق حسمه.');
         if ($validated['decision'] === 'approve') {
             $this->consensus->approveCheckinAndUpdateRewards($checkin, $checkin->campaign, false);
         } else {
@@ -533,7 +539,9 @@ class AdminDashboardController extends Controller
             $query->where('is_test', true);
         }
 
-        return response()->json(['checkins' => $query->limit(300)->get()]);
+        $rows = $query->orderByDesc('id')->forPage(max(1, $request->integer('page', 1)), 300)->get();
+
+        return response()->json(['checkins' => $rows, 'has_more' => $rows->count() === 300]);
     }
 
     public function studentLeaderboard(Request $request): JsonResponse

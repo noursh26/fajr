@@ -77,7 +77,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   }
 
 
-  /// Why the last automatic check (Bluetooth, then GPS) failed.
+  /// Why the last automatic check (GPS, then nearby devices) failed.
   String? _failReason;
   FaceRingStatus _face = const FaceRingStatus();
   bool _qrMine = false;
@@ -229,9 +229,12 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         final updated = await s.backend.refreshSession(cached);
         if (!mounted || s.session.session?.token != cached.token) return;
         s.session.set(updated);
-      } catch (_) {
-        // Keep the locally rendered state.
-      }
+      } on BackendException catch (error) {
+        if (error.status == 401 && s.session.session?.token == cached.token) {
+          s.session.set(null);
+          await s.backend.logout();
+        }
+      } catch (_) { /* retain the cached schedule while offline */ }
     } else {
       await _refreshPoints();
     }
@@ -262,7 +265,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     await _refreshPending();
     if (!mounted) return;
     final self = report.selfOutcome;
-    if (self != null && _day == self.fajrDate) {
+    final currentWindow = _schedule.where((w) => w.fajrDate == _day).firstOrNull;
+    if (self != null && _day == self.fajrDate && (currentWindow == null ||
+        (currentWindow.isTest == self.isTest && (self.campaignId == null || currentWindow.campaignId == self.campaignId)))) {
       setState(() {
         if (self.isApproved) {
           _record = TodayCheckinStatus.approved;
@@ -314,16 +319,16 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     HapticFeedback.mediumImpact();
     final run = ++_runId;
     setState(() {
-      _flow = qr == null ? TodayFlow.bluetooth : TodayFlow.gps;
+      _flow = TodayFlow.gps;
       _failReason = null;
       _record = TodayCheckinStatus.none;
       _rejectionReason = null;
     });
     try {
       if (qr == null) {
-        await s.checkin.probe(mosqueId: session.mosqueId, userId: session.userId);
+        final result = await s.checkin.probe(mosqueId: session.mosqueId, userId: session.userId);
         if (!mounted || run != _runId) return;
-        setState(() => _flow = TodayFlow.gps);
+        if (result == ProbeOutcome.nearby) setState(() => _flow = TodayFlow.bluetooth);
       }
       await s.checkin.prepareForFace(
         mosqueId: session.mosqueId, userId: session.userId, window: window, qr: qr,
@@ -336,6 +341,11 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
       _openSelfFace();
     } catch (error) {
       if (!mounted || run != _runId) return;
+      if (qr == null && s.checkin is DeviceCheckinEngine &&
+          (error == CheckinFailure.missing || error == CheckinFailure.inaccurate || error == CheckinFailure.expired)) {
+        _openQr();
+        return;
+      }
       HapticFeedback.mediumImpact();
       setState(() {
         _flow = TodayFlow.failed;
@@ -381,6 +391,10 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 
   void _openQr() {
     if (!_canCheckIn) return;
+    if (!_recorded && _flow == TodayFlow.idle && context.services.checkin is DeviceCheckinEngine) {
+      unawaited(_startCheckin());
+      return;
+    }
     HapticFeedback.selectionClick();
     setState(() {
       _runId++;
@@ -451,12 +465,12 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
       setState(() => _flow = TodayFlow.friendDone);
       await Future.delayed(Motion.of(context, const Duration(milliseconds: 2600)) + const Duration(milliseconds: 400));
       if (mounted && run == _runId && _flow == TodayFlow.friendDone) setState(_resetFlow);
-    } catch (_) {
+    } catch (error) {
       if (!mounted || run != _runId) return;
       setState(() {
         _flow = TodayFlow.friendFace;
         _scanRun++;
-        _friendError = 'تعذّر الحفظ على الهاتف — أعد المسح';
+        _friendError = error is CheckinFailure ? error.message : 'تعذّر الحفظ على الهاتف — أعد المسح';
       });
     }
   }
@@ -717,14 +731,14 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 
     String recordTitle() => switch (_record) {
           TodayCheckinStatus.approved => 'تم اعتماد حضورك!',
-          TodayCheckinStatus.pendingApproval => 'بانتظار اعتماد الحضور',
+          TodayCheckinStatus.pendingApproval => 'بانتظار مزامنة الأجهزة',
           TodayCheckinStatus.savedLocally => 'حُفظ حضورك على الهاتف',
           TodayCheckinStatus.rejected => 'لم يُعتمد التسجيل',
           TodayCheckinStatus.none => '',
         };
     String? recordSub() => switch (_record) {
           TodayCheckinStatus.approved => 'تقبّل الله طاعتك',
-          TodayCheckinStatus.pendingApproval => 'تُضاف النقاط عند اكتمال النصاب',
+          TodayCheckinStatus.pendingApproval => 'يُعتمد تلقائيًا عند اكتمال أدلة القرب',
           TodayCheckinStatus.savedLocally => 'سنرسله تلقائيًا عند عودة الاتصال',
           TodayCheckinStatus.rejected => OfflineOutboxService.describeRejectionReason(_rejectionReason),
           TodayCheckinStatus.none => null,
@@ -772,8 +786,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           color = _friendError != null ? p.danger : (_face.problem ? p.warning : p.accentText);
         case TodayFlow.friendDone:
           final verified = _friendVerdict?.kind == PeerVerdictKind.verified;
-          title = verified ? 'تم التحقق من وجه ${_friend?.name ?? ''}' : 'حُفظ بانتظار تأكيد مشرف آخر';
-          sub = verified ? 'يُرسل عند المزامنة' : null;
+          title = verified ? 'تم التحقق من وجه ${_friend?.name ?? ''}' : 'حُفظ تسجيل الطالب';
+          sub = 'يُرسل للتحقق عند المزامنة';
           color = verified ? p.success : p.accentText;
       }
     }

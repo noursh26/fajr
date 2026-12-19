@@ -725,18 +725,24 @@ function AdjustmentsSection({
     (s) => !query.trim() || s.name.includes(query.trim()) || (s.short_code ?? "").includes(query.trim()) || (s.username ?? "").includes(query.trim())
   );
 
+  const pendingAdjustment=useRef<{body:string; key:string}|null>(null);
   const submit = async () => {
+    if (busy) return;
     if (selected.size === 0) return notify("اختر طالباً واحداً على الأقل", "error");
     if (reason.trim().length < 3) return notify("اكتب سبباً واضحاً — يظهر للطالب في سجله", "error");
     setBusy(true);
     try {
-      await fajrApi.createPointAdjustment(token, {
-        student_ids: [...selected],
+      const payload = {
+        student_ids: [...selected].sort((a,b)=>a-b),
         points: deduct ? -points : points,
         category,
         reason: reason.trim(),
         campaign_id: campaignId,
-      });
+      };
+      const body=JSON.stringify(payload);
+      if (pendingAdjustment.current?.body!==body) pendingAdjustment.current={body,key:crypto.randomUUID()};
+      await fajrApi.createPointAdjustment(token,payload,pendingAdjustment.current.key);
+      pendingAdjustment.current=null;
       notify(`${deduct ? "خُصمت" : "مُنحت"} ${points} نقطة لـ ${selected.size} طالب`);
       setSelected(new Set());
       setReason("");

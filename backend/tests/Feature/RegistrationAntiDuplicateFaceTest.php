@@ -118,7 +118,7 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
             'username' => 'omar_minor_no_guardian',
             'pin' => '5566',
             'mosque_id' => $mosqueA->id,
-            'age_group' => 'high',
+            'age_group' => 'child',
             'device_uid' => 'device-minor-001',
             'platform' => 'android',
             'public_key_ed25519' => $pub2,
@@ -134,8 +134,8 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
             'username' => 'omar_self_guardian',
             'pin' => '5566',
             'mosque_id' => $mosqueA->id,
-            'age_group' => 'middle',
-            'guardian_name' => 'ولي أمر وهمي',
+            'age_group' => 'child',
+            'guardian_consent' => true, 'guardian_name' => 'ولي أمر وهمي',
             'device_uid' => 'device-minor-001',
             'platform' => 'android',
             'public_key_ed25519' => $pub2,
@@ -153,8 +153,8 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
             'username' => 'omar_minor',
             'pin' => '5566',
             'mosque_id' => $mosqueA->id,
-            'age_group' => 'middle',
-            'guardian_name' => 'سعيد الوالد',
+            'age_group' => 'child',
+            'guardian_consent' => true, 'guardian_name' => 'سعيد الوالد',
             'guardian_phone' => '0790001122',
             'device_uid' => 'device-minor-001',
             'platform' => 'android',
@@ -168,7 +168,7 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
 
         $resMinor1->assertCreated()
             ->assertJsonPath('guardian_verified', true)
-            ->assertJsonPath('user.age_group', 'middle');
+            ->assertJsonPath('user.age_group', 'child');
 
         $minor1Bio = UserBiometric::where('user_id', $resMinor1->json('user.id'))->firstOrFail();
         $this->assertNotEmpty($minor1Bio->biometric_uid);
@@ -183,7 +183,7 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
             'pin' => '3344',
             'mosque_id' => $mosqueA->id,
             'age_group' => 'child',
-            'guardian_name' => 'عمر الصديق',
+            'guardian_consent' => true, 'guardian_name' => 'عمر الصديق',
             'device_uid' => 'device-minor-002',
             'platform' => 'android',
             'public_key_ed25519' => $pub2,
@@ -202,7 +202,7 @@ class RegistrationAntiDuplicateFaceTest extends TestCase
             'pin' => '7788',
             'mosque_id' => $mosqueA->id,
             'age_group' => 'child',
-            'guardian_name' => 'سعيد الوالد',
+            'guardian_consent' => true, 'guardian_name' => 'سعيد الوالد',
             'device_uid' => 'device-minor-003',
             'platform' => 'android',
             'public_key_ed25519' => $pub2,

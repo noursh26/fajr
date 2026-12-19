@@ -12,9 +12,12 @@ use ParagonIE\PQCrypto\MLDSA44\VerificationKey as MlDsa44VerificationKey;
 
 class CryptoEnvelopeService
 {
-    public const BLE_MAGIC_HEX = 'fa1a';
+    public const BLE_MAGIC_HEX = 'fa1b';
+
     public const BLE_SLOT_SECONDS = 15;
+
     public const FACE_UNIQUE_THRESHOLD = 0.72;
+
     public const FACE_MATCH_THRESHOLD = 0.58;
 
     /**
@@ -72,6 +75,7 @@ class CryptoEnvelopeService
     {
         return $this->faceModelThresholds($modelVersion)['match'];
     }
+
     public const MAX_MINORS_PER_GUARDIAN = 8;
 
     /**
@@ -80,6 +84,14 @@ class CryptoEnvelopeService
      * Works identically on Android, iOS foreground, and Huawei without GATT pairing.
      */
     public function generateBleUuid(string $seedHex, int $mosqueId, int $userId, int $timeSlot): string
+    {
+        $mac = hash_hmac('sha256', "fajr:presence:v2:$mosqueId:$userId:$timeSlot", hex2bin($seedHex));
+        $hex = 'fa1b'.sprintf('%06x', $timeSlot & 0xFFFFFF).substr($mac, 0, 22);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split($hex, 4));
+    }
+
+    private function legacyBleUuid(string $seedHex, int $mosqueId, int $userId, int $timeSlot): string
     {
         $seedBin = hex2bin($seedHex) ?: hash('sha256', $seedHex, true);
         $headerBin = pack(
@@ -123,7 +135,34 @@ class CryptoEnvelopeService
             return ['valid' => false];
         }
 
-        if (substr($hex, 0, 4) !== self::BLE_MAGIC_HEX) {
+        if (str_starts_with($hex, 'fa1b')) {
+            $expectedTimeSlot ??= intdiv(time(), self::BLE_SLOT_SECONDS);
+            $slot = hexdec(substr($hex, 4, 6));
+            $sent = null;
+            for ($offset = -2; $offset <= 2; $offset++) {
+                if ((($expectedTimeSlot + $offset) & 0xFFFFFF) === $slot) {
+                    $sent = $expectedTimeSlot + $offset;
+                }
+            }
+            if ($sent === null) {
+                return ['valid' => false];
+            }
+            $map = once(function () use ($expectedMosqueId, $sent) {
+                $lookup = [];
+                $devices = UserDevice::where('is_active', true)->whereHas('user', fn ($q) => $q
+                    ->where('mosque_id', $expectedMosqueId)->where('status', 'active'))->cursor();
+                foreach ($devices as $device) {
+                    $seed = $this->decryptSeed($device->ble_ephemeral_seed_encrypted);
+                    $lookup[str_replace('-', '', $this->generateBleUuid($seed, $expectedMosqueId, $device->user_id, $sent))] = $device->user_id;
+                }
+
+                return $lookup;
+            });
+
+            return isset($map[$hex]) ? ['valid' => true, 'mosque_id' => $expectedMosqueId, 'user_id' => $map[$hex], 'time_slot' => $slot] : ['valid' => false];
+        }
+
+        if (substr($hex, 0, 4) !== 'fa1a') {
             return ['valid' => false];
         }
 
@@ -152,7 +191,7 @@ class CryptoEnvelopeService
 
         foreach ($devices as $device) {
             $seedHex = $this->decryptSeed($device->ble_ephemeral_seed_encrypted);
-            $expectedUuid = $this->generateBleUuid($seedHex, $mosqueId, $userId, $slotLow24);
+            $expectedUuid = $this->legacyBleUuid($seedHex, $mosqueId, $userId, $slotLow24);
             $expectedMacHex = substr(str_replace('-', '', $expectedUuid), 20, 12);
 
             if (hash_equals($expectedMacHex, $providedMacHex)) {
@@ -562,13 +601,13 @@ class CryptoEnvelopeService
      * @param  list<float>  $probeVector
      * @return array{reused: bool, conflict_student_id: int|null, similarity: float}
      */
-    public function checkSameDayFaceReuse(int $mosqueId, string $fajrDate, int $targetStudentId, array $probeVector, ?string $modelVersion = null): array
+    public function checkSameDayFaceReuse(int $mosqueId, string $fajrDate, int $targetStudentId, array $probeVector, ?string $modelVersion = null, bool $isTest = false): array
     {
         $threshold = $this->uniqueThreshold($modelVersion);
         $existingWitnesses = CheckinWitness::query()
             ->whereNotNull('face_probe_encrypted')
-            ->whereHas('checkin', function ($q) use ($mosqueId, $fajrDate, $targetStudentId) {
-                $q->where('checked_in_mosque_id', $mosqueId)
+            ->whereHas('checkin', function ($q) use ($mosqueId, $fajrDate, $targetStudentId, $isTest) {
+                $q->where('checked_in_mosque_id', $mosqueId)->where('is_test', $isTest)
                     ->whereDate('fajr_date', $fajrDate)
                     ->where('student_id', '!=', $targetStudentId);
             })
