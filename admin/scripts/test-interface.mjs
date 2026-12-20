@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
@@ -41,11 +42,12 @@ try {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const narrow = () => page.setViewportSize({ width: 320, height: 640 });
   const wide = () => page.setViewportSize({ width: 1366, height: 850 });
+  const apk = Buffer.alloc(1048592, 7);
   const manifest = {
     file_name: "fajr-v1.2.3.apk", latest_file_name: "fajr-latest.apk",
     versioned_url: "/downloads/fajr-v1.2.3.apk", download_url: "/downloads/fajr-latest.apk",
-    min_android: "Android 7.0+ (API 24)", version_name: "1.2.3", build_number: 4, size_mb: "24 MB",
-    commit_short: "local", sha256: "a".repeat(64), built_at_utc: "2026-03-10T02:10:30Z",
+    min_android: "Android 7.0+ (API 24)", version_name: "1.2.3", build_number: 4, size_bytes: apk.length, size_mb: "24 MB",
+    commit_short: "local", sha256: createHash("sha256").update(apk).digest("hex"), built_at_utc: "2026-03-10T02:10:30Z",
   };
   let valid = false;
   await page.route("**/downloads/release.json", (route) => route.fulfill({
@@ -62,6 +64,30 @@ try {
   await check("download");
   await narrow();
   await check("download-small");
+  let corrupt = true;
+  let retries = 0;
+  await page.route("**/downloads/fajr-v1.2.3.apk", (route) => {
+    const [, from, to] = route.request().headers().range.match(/^bytes=(\d+)-(\d+)$/);
+    if (!corrupt && from === "0" && retries++ === 0) return route.abort();
+    const body = Buffer.from(apk.subarray(Number(from), Number(to) + 1));
+    if (corrupt) body[0] = 0;
+    return route.fulfill({ status: 206, body, headers: {
+      "Content-Range": `bytes ${from}-${to}/${apk.length}`,
+    } });
+  });
+  const start = page.getByRole("button", { name: /تحميل التطبيق الآن/ });
+  await start.click();
+  await page.getByText(/تعذّر تنزيل الملف والتحقق منه/).waitFor();
+  assert.equal(await page.locator('a[href^="blob:"]').count(), 0);
+  corrupt = false;
+  await start.click();
+  const save = page.getByRole("link", { name: /حفظ الملف بعد التحقق/ });
+  await save.waitFor();
+  assert.equal(retries, 2);
+  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+  assert.equal(download.suggestedFilename(), manifest.file_name);
+  assert.equal(await download.failure(), null);
+  await check("download-verified");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base.origin });
   await button("نسخ الرابط").click();
   await button("تم النسخ").waitFor();
@@ -79,7 +105,9 @@ try {
   await page.locator("#admin-login-identifier").fill(env.FAJR_TEST_LOGIN);
   await page.locator("#admin-login-password").fill(env.FAJR_TEST_PASSWORD);
   if (env.ADMIN_GATE_KEY) {
-    await page.locator("summary").filter({ hasText: "التحقّق الإضافي للإدارة" }).click();
+    const gate = page.locator("#admin-login-gate");
+    assert(await gate.isVisible());
+    assert(await gate.evaluate((el) => el.validity.valueMissing));
     await page.locator('input[name="gate"]').fill(env.ADMIN_GATE_KEY);
   }
   await page.locator('button[type="submit"]').click();

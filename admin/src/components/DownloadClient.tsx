@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { verifiedApk } from "@/lib/verifiedApk";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -46,6 +47,8 @@ function isRelease(input: unknown): input is ReleaseManifest {
   const apk = /^fajr-[a-zA-Z0-9._+-]+\.apk$/;
   return ["file_name", "latest_file_name", "version_name", "size_mb", "min_android", "commit_short",
     "built_at_utc", "sha256"].every((key) => typeof data[key] === "string")
+    && typeof data.size_bytes === "number" && Number.isSafeInteger(data.size_bytes)
+    && data.size_bytes > 0 && data.size_bytes <= 150 * 1024 * 1024
     && typeof data.build_number === "number"
     && apk.test(String(data.file_name)) && apk.test(String(data.latest_file_name))
     && data.versioned_url === `/downloads/${data.file_name}`
@@ -61,15 +64,40 @@ export default function DownloadClient() {
   const [manifestTick, setManifestTick] = useState(0);
   const [origin, setOrigin] = useState("https://fajr.nourxtech.com");
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [downloadTapped, setDownloadTapped] = useState(false);
+  const [percent, setPercent] = useState<number | null>(null);
+  const [downloadError, setDownloadError] = useState(false);
+  const [readyUrl, setReadyUrl] = useState("");
+  const transfer = useRef<AbortController | null>(null);
+
+  async function prepareDownload() {
+    if (!release || transfer.current) return;
+    const controller = new AbortController();
+    transfer.current = controller;
+    setDownloadError(false);
+    setPercent(0);
+    try {
+      const file = await verifiedApk(release, controller.signal, setPercent);
+      if (!controller.signal.aborted) setReadyUrl(URL.createObjectURL(file));
+    } catch {
+      if (!controller.signal.aborted) setDownloadError(true);
+      controller.abort();
+    } finally {
+      transfer.current = null;
+      setPercent(null);
+    }
+  }
+
+  useEffect(() => () => {
+    if (readyUrl) URL.revokeObjectURL(readyUrl);
+  }, [readyUrl]);
 
   const [copyError, setCopyError] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
-  const tapTimer = useRef<number | undefined>(undefined);
+
 
   useEffect(() => () => {
     window.clearTimeout(copyTimer.current);
-    window.clearTimeout(tapTimer.current);
+    transfer.current?.abort();
   }, []);
 
   const retryManifest = useCallback(() => {
@@ -118,7 +146,6 @@ export default function DownloadClient() {
   }, [manifestTick]);
 
   const hasRelease = Boolean(release && (release.versioned_url || release.download_url));
-  const primaryApkPath = release?.versioned_url || release?.download_url || "";
   const primaryFileName = release?.file_name || release?.latest_file_name || "fajr-latest.apk";
   const directApkPath = release?.download_url || "/downloads/fajr-latest.apk";
   const directApkFullUrl = `${origin}${directApkPath}`;
@@ -210,31 +237,19 @@ export default function DownloadClient() {
                     <span>جارٍ التحقق من توفر الإصدار...</span>
                   </button>
                 ) : hasRelease ? (
-                  <a
-                    href={primaryApkPath}
-                    download={primaryFileName}
-                    onClick={() => {
-                      setDownloadTapped(true);
-                      window.clearTimeout(tapTimer.current);
-                      tapTimer.current = window.setTimeout(() => setDownloadTapped(false), 2400);
-                    }}
-                    className="fajr-press inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)] px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] shadow-lg hover:brightness-105 sm:px-6 sm:py-4 sm:text-base"
-                  >
-                    {downloadTapped ? (
-                      <>
-                        <Check className="h-5 w-5 shrink-0" />
-                        <span>تم طلب التحميل</span>
-                      </>
-                    ) : (
-                      <>
-                        <Download className="h-5 w-5 shrink-0" />
-                        <span>
-                          تحميل التطبيق الآن (APK)
-                          {release?.size_mb ? ` · ${release.size_mb}` : ""}
-                        </span>
-                      </>
-                    )}
-                  </a>
+                  readyUrl ? (
+                    <a href={readyUrl} download={primaryFileName} className="fajr-press inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)] px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] shadow-lg hover:brightness-105 sm:px-6 sm:py-4 sm:text-base">
+                      <Check className="h-5 w-5 shrink-0" />
+                      حفظ الملف بعد التحقق (APK)
+                    </a>
+                  ) : (
+                    <button type="button" onClick={prepareDownload} disabled={percent !== null}
+                      className="fajr-press inline-flex min-h-12 w-full flex-1 items-center justify-center gap-2.5 rounded-[14px] bg-[var(--amber)] px-5 py-3.5 text-center text-sm font-bold text-[var(--night)] shadow-lg hover:brightness-105 sm:px-6 sm:py-4 sm:text-base">
+                      <Download className="h-5 w-5 shrink-0" />
+                      {percent === null ? `تحميل التطبيق الآن (APK) · ${release?.size_mb}`
+                        : percent === 100 ? "جارٍ التحقق من الملف…" : `جارٍ التنزيل · ${percent}%`}
+                    </button>
+                  )
                 ) : (
                   <div className="flex w-full flex-1 flex-col gap-2 sm:flex-row">
                     <button
@@ -277,6 +292,10 @@ export default function DownloadClient() {
               </div>
 
               <div role="status" aria-live="polite">
+                {downloadError && (
+                  <p className="text-sm text-[var(--ivory)]">تعذّر تنزيل الملف والتحقق منه. أعد المحاولة أو استخدم رابط التحميل المباشر أدناه.</p>
+                )}
+                {readyUrl && <p className="text-sm">تطابقت بصمة الملف. اضغط «حفظ الملف» ثم افتحه من التنزيلات.</p>}
                 {copyError && (
                   <span className="fixed inset-x-4 bottom-5 z-50 mx-auto block max-w-sm rounded-2xl bg-[var(--night)] p-4 text-center text-sm text-[var(--ivory)] shadow-xl">
                     تعذّر النسخ التلقائي. يمكنك تحديد النص ونسخه يدويًا.
@@ -353,7 +372,7 @@ export default function DownloadClient() {
                 download={release.file_name}
                 className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-[12px] px-2 text-xs font-bold text-[var(--accent-light)] underline underline-offset-4 hover:opacity-80"
               >
-                <span className="break-all">تحميل الإصدار <bdi>{release.file_name}</bdi></span>
+                <span className="break-all">تحميل مباشر <bdi>{release.file_name}</bdi></span>
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" />
               </a>
             )}
@@ -505,7 +524,7 @@ export default function DownloadClient() {
                 <span dir="ltr" className="font-mono font-bold text-[var(--night)]">
                   {primaryFileName}
                 </span>{" "}
-                مع تفعيل السماح بالتثبيت للمتصفح مرة واحدة فقط.
+                بعد التحقق من الملف وحفظه. إذا ظهرت رسالة «التطبيق ليس مثبتًا»، تأكّد من المساحة المتاحة وافتح الملف الجديد من التنزيلات.
               </p>
             </li>
             <li className="fajr-card-lift min-w-0 rounded-[24px] bg-[var(--sand-panel)] p-5 sm:p-6">

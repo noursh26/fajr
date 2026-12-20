@@ -1,6 +1,6 @@
 "use client";
 
-import { clearAdminGate } from "@/lib/api";
+import { ApiError, clearAdminGate } from "@/lib/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -335,7 +335,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
     setLoginError(null);
     try {
       const data = new FormData(e.currentTarget);
-      const res = await fajrApi.login(identifier.trim(), password, String(data.get("gate") || ""), String(data.get("otp") || ""));
+      const res = await fajrApi.login(identifier.trim(), password, String(data.get("gate") || "").trim(), String(data.get("otp") || "").trim());
       setPassword("");
       if (res.user.role !== "super_admin") {
         void fajrApi.logout(res.token).catch(() => {});
@@ -345,7 +345,10 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
       setToken(res.token);
       setAuthUser(res.user);
     } catch (err) {
-      setLoginError(err instanceof Error ? err.message : "تعذّر تسجيل الدخول.");
+      clearAdminGate();
+      setLoginError(err instanceof ApiError && err.status === 401
+        ? "تعذّر الدخول. راجع البريد أو اسم المستخدم وكلمة المرور ومفتاح الإدارة، ورمز المصادقة إن كان مفعّلاً."
+        : err instanceof Error ? err.message : "تعذّر تسجيل الدخول.");
     } finally {
       setLoginLoading(false);
     }
@@ -510,10 +513,22 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                   />
                 </div>
 
-                <details className="text-sm text-[var(--dusk)]">
-                  <summary className="cursor-pointer">التحقّق الإضافي للإدارة</summary>
-                  <input aria-label="مفتاح الإدارة" name="gate" autoComplete="off" type="password" dir="ltr" className="fajr-input mt-3" placeholder="مفتاح الإدارة" />
-                  <input aria-label="رمز المصادقة" name="otp" autoComplete="one-time-code" inputMode="numeric" dir="ltr" className="fajr-input mt-3" placeholder="رمز المصادقة" />
+                <div className="space-y-1.5">
+                  <label htmlFor="admin-login-gate" className="block text-sm font-bold text-[var(--ivory)]">
+                    مفتاح الإدارة
+                  </label>
+                  <input id="admin-login-gate" name="gate" autoComplete="off" type="password" dir="ltr"
+                    required={process.env.NODE_ENV === "production"} pattern=".*\S.*"
+                    aria-describedby="gate-help"
+                    className="min-h-12 w-full rounded-[14px] border border-[var(--ivory)]/15 bg-[var(--slate)] px-4 py-3 text-base text-[var(--ivory)] outline-none focus:border-[var(--amber)]" />
+                  <p id="gate-help" className="text-xs leading-5 text-[var(--ivory)]/80">
+                    مفتاح مستقل عن كلمة المرور. لا يتغيّر عند إعادة تعيينها.
+                  </p>
+                </div>
+                <details className="text-sm text-[var(--ivory)]">
+                  <summary className="cursor-pointer">رمز المصادقة (إذا كان مفعّلاً)</summary>
+                  <input aria-label="رمز المصادقة" name="otp" autoComplete="one-time-code" inputMode="numeric"
+                    pattern="[0-9]{6}" dir="ltr" className="fajr-input mt-3" placeholder="رمز من 6 أرقام" />
                 </details>
                 {loginError && (
                   <div

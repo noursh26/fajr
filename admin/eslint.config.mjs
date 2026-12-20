@@ -10,6 +10,8 @@ const eslintConfig = defineConfig([
     // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",
+    "dist-bundle/**",
+    ".split-build-*/**",
     "build/**",
     "next-env.d.ts",
   ]),
