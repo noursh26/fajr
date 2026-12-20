@@ -14,6 +14,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/fakes.dart';
 
 class _Location extends OfflineClockService {
+  @override
+  Future<bool> hasPreciseLocation() async => true;
+
   double latitude = 33.5;
   @override
   Future<bool> ensureLocationPermission() async => true;

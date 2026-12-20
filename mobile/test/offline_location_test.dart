@@ -25,6 +25,9 @@ DoorGpsLock fix(int now, {double latitude = 31.9539, double accuracy = 8, int ag
     isMockLocation: mock);
 
 class _Clock extends OfflineClockService {
+  @override
+  Future<bool> hasPreciseLocation() async => true;
+
   int now = DateTime.now().millisecondsSinceEpoch;
   bool allowed = true;
   int reads = 0;

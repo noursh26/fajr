@@ -113,6 +113,9 @@ class _FakeBlePlatform implements BleMeshPlatform {
 }
 
 class _FakeClock extends OfflineClockService {
+  @override
+  Future<bool> hasPreciseLocation() async => true;
+
   final List<String> log;
   final bool throwOnGps;
 
