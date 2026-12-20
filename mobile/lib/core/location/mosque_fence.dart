@@ -9,6 +9,7 @@ import '../time/offline_clock_service.dart';
 enum CheckinFailure implements Exception {
   missingMosque('حدّث بيانات مسجدك مرة واحدة عند الاتصال.'),
   denied('اسمح للتطبيق باستخدام الموقع الدقيق ثم حاول مجددًا.'),
+  approximate('الموقع التقريبي مفعّل. من إعدادات التطبيق ← الموقع فعّل «استخدام الموقع الدقيق» ثم حاول مجددًا.'),
   missing('شغّل الموقع واقترب من باب المسجد ثم حاول مجددًا.'),
   inaccurate('إشارة الموقع ضعيفة. اقترب من باب المسجد وحاول مجددًا.'),
   expired('قراءة الموقع قديمة. أعد التحقق من موقعك.'),
@@ -33,6 +34,13 @@ class MosqueFence {
   const MosqueFence._(this.id, this.latitude, this.longitude, this.radiusM);
 
   int get limitM => radiusM + 30;
+
+  /// Worst GPS accuracy still accepted as proof on its own (indoor reception
+  /// in a mosque hall is rarely better than ~60 m). Mirrors Laravel
+  /// AttendancePolicy::maxGpsAccuracy.
+  double get maxAccuracyM => radiusM.clamp(65, 120).toDouble();
+
+  bool isPrecise(double accuracyM) => accuracyM.isFinite && accuracyM > 0 && accuracyM <= maxAccuracyM;
 
   static bool _valid(double lat, double lng) => lat.abs() <= 90 && lng.abs() <= 180 && (lat != 0 || lng != 0);
 
@@ -70,7 +78,7 @@ class MosqueFence {
       throw CheckinFailure.expired;
     }
     if (distanceM(fix.latitude, fix.longitude) > radiusM + math.min(30, fix.accuracyM)) throw CheckinFailure.outside;
-    if (!fix.accuracyM.isFinite || fix.accuracyM <= 0 || fix.accuracyM > math.min(65, radiusM)) {
+    if (!isPrecise(fix.accuracyM)) {
       throw CheckinFailure.inaccurate;
     }
   }

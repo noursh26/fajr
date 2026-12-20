@@ -20,9 +20,9 @@ Route::prefix('v1')->group(function () {
     ]));
 
     Route::get('/auth/mosques', [AuthController::class, 'publicMosques'])->middleware('throttle:60,1');
-    Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
+    Route::post('/auth/register', [AuthController::class, 'register'])->middleware(['throttle:10,1', 'current.app']);
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:30,1');
-    Route::post('/auth/face-login', [AuthController::class, 'faceLogin'])->middleware('throttle:15,1');
+    Route::post('/auth/face-login', [AuthController::class, 'faceLogin'])->middleware(['throttle:15,1', 'current.app']);
     Route::get('/auth/username-suggestion', [AuthController::class, 'usernameSuggestion'])->middleware('throttle:30,1');
 
     // One-tap passkey sign-in (device-bound Ed25519 key unlocked by the phone's biometrics)
@@ -46,9 +46,9 @@ Route::prefix('v1')->group(function () {
         Route::get('/points/me', [PointsController::class, 'mySummary']);
 
         // Offline-First Student & Peer Sync
-        Route::get('/bootstrap/offline-pack', [OfflineSyncController::class, 'bootstrapOfflinePack']);
+        Route::get('/bootstrap/offline-pack', [OfflineSyncController::class, 'bootstrapOfflinePack'])->middleware('current.app');
         Route::post('/sync/outbox', [OfflineSyncController::class, 'syncOutbox'])->middleware('app.check.risk');
-        Route::get('/checkins/today-status', [OfflineSyncController::class, 'todayStatus']);
+        Route::get('/checkins/today-status', [OfflineSyncController::class, 'todayStatus'])->middleware('current.app');
         Route::post('/streaks/freeze-request', [OfflineSyncController::class, 'requestStreakFreeze'])->middleware(SerializeDecisions::class);
 
         // Leaderboards (mosque | global | mosques)

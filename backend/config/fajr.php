@@ -30,6 +30,9 @@ return [
     'admin_totp_secrets' => json_decode((string) env('FAJR_ADMIN_TOTP_SECRETS', '{}'), true, flags: JSON_THROW_ON_ERROR),
     'require_admin_totp' => env('FAJR_REQUIRE_ADMIN_TOTP', false),
     'app_check_enforce' => env('FAJR_APP_CHECK_ENFORCE', false),
+    // Oldest mobile build (CI run number) allowed on mobile endpoints; 0 disables the check.
+    'min_app_build' => (int) env('FAJR_MIN_APP_BUILD', 30),
+    'app_download_url' => env('FAJR_APP_DOWNLOAD_URL', 'https://fajr.nourxtech.com/download'),
     'project_number' => env('FIREBASE_PROJECT_NUMBER'),
     'app_ids' => array_filter(explode(',', (string) env('FIREBASE_APP_IDS', ''))),
     'admin_gate_key' => env('FAJR_ADMIN_GATE_KEY'),

@@ -50,7 +50,13 @@ class HttpFajrBackend implements FajrBackend {
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
               headers: const {'Accept': 'application/json', 'Content-Type': 'application/json'},
-            ));
+            )) {
+    // Lets the server tell an outdated install to update instead of failing silently.
+    _dio.options.headers['X-Fajr-App-Build'] = '$appBuild';
+  }
+
+  /// CI build number (`--dart-define=FAJR_APP_BUILD`); 0 for local/dev builds.
+  static const int appBuild = int.fromEnvironment('FAJR_APP_BUILD');
 
   String get _platform {
     if (kIsWeb) return 'android';

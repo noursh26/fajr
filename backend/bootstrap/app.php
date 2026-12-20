@@ -20,6 +20,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'app.check.risk' => \App\Http\Middleware\VerifyAppCheckRisk::class,
             'admin.gate' => \App\Http\Middleware\VerifyAdminGate::class,
             'active' => \App\Http\Middleware\EnsureActiveUser::class,
+            'current.app' => \App\Http\Middleware\RequireCurrentApp::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

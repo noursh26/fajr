@@ -380,11 +380,22 @@ class AttendancePolicyTest extends TestCase
         $time = $window['window_closes_utc_ms'];
         $base = ['primary_method' => 'gps_only', 'gps_accuracy_m' => 7, 'gps_lat' => 31.95, 'gps_lng' => 35.91, 'gps_utc_ms' => $time, 'monotonic_utc_ms' => $time, 'captured_at_utc_ms' => $time, 'is_mock_location' => false, 'self_face_liveness_score' => 0.92];
         $body = ['campaign_id' => $this->c->id, 'attendance_ticket' => $window['attendance_ticket']];
-        foreach ([['gps_accuracy_m' => 80], ['is_mock_location' => true], ['captured_at_utc_ms' => $time + 1], ['monotonic_utc_ms' => $time + 181000]] as $override) {
+        foreach ([['gps_accuracy_m' => 130], ['is_mock_location' => true], ['captured_at_utc_ms' => $time + 1], ['monotonic_utc_ms' => $time + 181000]] as $override) {
             $this->postOutbox($this->student, $body + ['self_checkin' => $override + $base])->assertOk()->assertJsonPath('self_checkin.status', 'rejected');
         }
         $this->assertSame(0, (int) Checkin::sum('points_awarded'));
         $this->postOutbox($this->student, $body + ['self_checkin' => $base])->assertOk()->assertJsonPath('self_checkin.status', 'approved');
+    }
+
+    public function test_lone_student_with_indoor_gps_and_face_is_approved_without_other_devices(): void
+    {
+        $this->m->update(['geofence_radius_m' => 100]);
+        $window = $this->actingAs($this->student, 'sanctum')->getJson('/api/v1/bootstrap/offline-pack')->assertOk()->json('fajr_schedule_30d.0');
+        $time = $window['window_closes_utc_ms'];
+        $body = ['campaign_id' => $this->c->id, 'attendance_ticket' => $window['attendance_ticket']];
+        // Indoor accuracy (80 m) and a Bluetooth/QR primary method: no peer will ever confirm.
+        $self = ['primary_method' => 'ble_mesh', 'gps_accuracy_m' => 80, 'gps_lat' => 31.95, 'gps_lng' => 35.91, 'gps_utc_ms' => $time, 'monotonic_utc_ms' => $time, 'captured_at_utc_ms' => $time, 'is_mock_location' => false, 'self_face_liveness_score' => 0.92];
+        $this->postOutbox($this->student, $body + ['self_checkin' => $self])->assertOk()->assertJsonPath('self_checkin.status', 'approved');
     }
 
     public function test_other_mosque_and_stale_peer_tokens_do_not_verify(): void

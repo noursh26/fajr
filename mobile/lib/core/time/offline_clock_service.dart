@@ -142,9 +142,22 @@ class OfflineClockService {
       if (perm == LocationPermission.denied) {
         perm = await Geolocator.requestPermission();
       }
-      return perm == LocationPermission.whileInUse || perm == LocationPermission.always;
+      final granted = perm == LocationPermission.whileInUse || perm == LocationPermission.always;
+      // Android 12+ lets the user grant only "approximate" location (hundreds of metres).
+      // Asking again offers the upgrade to precise location.
+      if (granted && !await hasPreciseLocation()) await Geolocator.requestPermission();
+      return granted;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// False when the user granted only approximate location, which can never pass the mosque check.
+  Future<bool> hasPreciseLocation() async {
+    try {
+      return await Geolocator.getLocationAccuracy() != LocationAccuracyStatus.reduced;
+    } catch (_) {
+      return true;
     }
   }
 

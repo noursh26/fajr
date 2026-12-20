@@ -233,6 +233,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         if (error.status == 401 && s.session.session?.token == cached.token) {
           s.session.set(null);
           await s.backend.logout();
+        } else if (error.code == 'APP_UPDATE_REQUIRED' && mounted) {
+          showFajrToast(context, error.message, error: true, icon: Icons.system_update_rounded);
         }
       } catch (_) { /* retain the cached schedule while offline */ }
     } else {

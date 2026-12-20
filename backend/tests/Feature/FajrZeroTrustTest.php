@@ -116,6 +116,9 @@ class FajrZeroTrustTest extends TestCase
             'self_face_liveness_score' => 0.95,
         ];
 
+        // The second room has no indoor GPS fix: only the device quorum can vouch for it.
+        $roomSelf = ['gps_utc_ms' => $validTs->getTimestampMs(), 'monotonic_utc_ms' => $validTs->getTimestampMs(), 'self_face_liveness_score' => 0.95];
+
         // Sync honest cluster (mutually saw each other!)
         $this->postOutbox($s1, [
             'self_checkin' => $baseSelf,
@@ -148,14 +151,14 @@ class FajrZeroTrustTest extends TestCase
 
         // Now sync the 2 isolated Sybil cheaters who only saw each other!
         $this->postOutbox($c1, [
-            'self_checkin' => $baseSelf,
+            'self_checkin' => $roomSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuidC2, 'rssi' => -55, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
             ],
         ])->assertOk();
 
         $resC2 = $this->postOutbox($c2, [
-            'self_checkin' => $baseSelf,
+            'self_checkin' => $roomSelf,
             'ble_sightings' => [
                 ['observed_ephemeral_token' => $uuidC1, 'rssi' => -56, 'time_slot' => $slot, 'observed_at_utc_ms' => $validTs->getTimestampMs()],
             ],

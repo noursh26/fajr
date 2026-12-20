@@ -308,7 +308,7 @@ class OfflineSyncController extends Controller
                 // Only records sealed by the previous app predate both measurement fields.
                 $legacyFix = ! $grant && ! array_key_exists('captured_at_utc_ms', $sc) && ! array_key_exists('gps_accuracy_m', $sc);
                 $precise = $hasFix && ($legacyFix || (isset($sc['gps_accuracy_m'], $sc['is_mock_location'])
-                    && $sc['gps_accuracy_m'] <= min(65, $grant['radius'] ?? $mosque->geofence_radius_m)));
+                    && $sc['gps_accuracy_m'] > 0 && $sc['gps_accuracy_m'] <= AttendancePolicy::maxGpsAccuracy((int) ($grant['radius'] ?? $mosque->geofence_radius_m))));
                 $distanceM = $hasFix ? $this->prayerTimes->distanceMeters(
                     (float) ($grant['lat'] ?? $mosque->latitude),
                     (float) ($grant['lng'] ?? $mosque->longitude),
@@ -393,6 +393,8 @@ class OfflineSyncController extends Controller
                     }
                 }
 
+                // Mesh/QR check-ins that also carry a verified location are approved by the
+                // quorum pass below (with trust growth when peers corroborate them).
                 if ($checkin->location_verified && $checkin->status === Checkin::STATUS_PROVISIONAL && $method === 'gps_only') {
                     $checkin->confidence_score = 0.90;
                     $this->consensus->approveCheckinAndUpdateRewards($checkin, $campaign, false);

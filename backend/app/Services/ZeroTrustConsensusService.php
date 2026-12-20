@@ -234,6 +234,10 @@ class ZeroTrustConsensusService
                 // Direct BLE/QR Mesh check-in (student with phone)
                 if (in_array($checkin->primary_method, ['ble_mesh', 'peer_qr'], true)) {
                     if ($checkin->status === Checkin::STATUS_APPROVED) {
+                        // Approved earlier by location alone: peers corroborating it later still earn trust once.
+                        if ($inMain && $edges >= 1 && $checkin->trust_credited_at === null && ! $checkin->is_test) {
+                            $this->growTrust($checkin, $campaign);
+                        }
                         $checkin->save();
 
                         continue;
@@ -245,6 +249,11 @@ class ZeroTrustConsensusService
                     if ($confirmedPeer || ($inMain && $edges >= 1)) {
                         $checkin->confidence_score = min(1.0, round(0.75 + min(0.25, $edges * 0.08), 4));
                         $this->approveCheckinAndUpdateRewards($checkin, $campaign, true);
+                    } elseif ($checkin->location_verified) {
+                        // A verified location plus the face scan is enough on its own: a student
+                        // praying alone must not wait for other devices. No trust growth without peers.
+                        $checkin->confidence_score = 0.90;
+                        $this->approveCheckinAndUpdateRewards($checkin, $campaign, false);
                     } else {
                         // A disconnected group may simply have weak reception. Wait for a later sync.
                         $checkin->status = Checkin::STATUS_PROVISIONAL;
@@ -448,10 +457,22 @@ class ZeroTrustConsensusService
             $this->points->recalculateStudent($checkin->student, $campaign);
             $checkin->refresh();
         }
+        if ($growTrust) {
+            $this->growTrust($checkin, $campaign);
+        }
+    }
+
+    /** Gradual Diversity-Gated EigenTrust Growth (0.10 -> 0.95), granted at most once per check-in. */
+    private function growTrust(Checkin $checkin, Campaign $campaign): void
+    {
+        if ($checkin->trust_credited_at !== null) {
+            return;
+        }
+        $checkin->trust_credited_at = now()->utc();
+        $checkin->save();
         $fajrCarbon = CarbonImmutable::parse($checkin->fajr_date);
 
-        // Gradual Diversity-Gated EigenTrust Growth (0.10 -> 0.95)
-        if ($growTrust && $checkin->student && ! $checkin->student->hasAbsoluteTrust()) {
+        if ($checkin->student && ! $checkin->student->hasAbsoluteTrust()) {
             $student = $checkin->student;
             $since = $fajrCarbon->subDays(14)->toDateString();
             $uniquePeers = BleSighting::query()->where('is_test', false)->where('campaign_id', $campaign->id)

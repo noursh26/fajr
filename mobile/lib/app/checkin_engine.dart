@@ -215,6 +215,7 @@ class DeviceCheckinEngine implements CheckinEngine {
   Future<ProbeOutcome> probe({required int mosqueId, required int userId}) async {
     final run = _begin(mosqueId, userId);
     if (!await clock.ensureLocationPermission()) throw CheckinFailure.denied;
+    if (!await clock.hasPreciseLocation()) throw CheckinFailure.approximate;
     if (run != _run) throw CheckinFailure.interrupted;
     _permission = true;
     final gps = await (_pendingGps = _locate());
@@ -223,7 +224,7 @@ class DeviceCheckinEngine implements CheckinEngine {
     final fence = gps == null ? null : await MosqueFence.load(mosqueId);
     if (gps != null && fence == null) throw CheckinFailure.missingMosque;
     final precise =
-        gps != null && fence != null && gps.accuracyM > 0 && gps.accuracyM <= 65 && gps.accuracyM <= fence.radiusM;
+        gps != null && fence != null && fence.isPrecise(gps.accuracyM);
     final now = await nowUtcMs();
     if (run != _run) throw CheckinFailure.interrupted;
     final nearby = mesh.recentSightings(mosqueId, userId, now);
@@ -286,7 +287,9 @@ class DeviceCheckinEngine implements CheckinEngine {
     if (gps != null && method != 'gps_only') {
       final fence = await MosqueFence.load(mosqueId);
       if (fence == null) throw CheckinFailure.missingMosque;
-      if (gps.accuracyM <= 65 && gps.accuracyM <= fence.radiusM) {
+      // A usable fix plus the face scan is sufficient on its own: never trade it for
+      // nearby-device evidence, which leaves a student praying alone waiting forever.
+      if (fence.isPrecise(gps.accuracyM)) {
         method = 'gps_only';
       } else {
         if (fence.distanceM(gps.latitude, gps.longitude) > fence.radiusM + gps.accuracyM.clamp(0, 120))

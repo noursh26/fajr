@@ -11,6 +11,16 @@ use Illuminate\Support\Facades\Crypt;
 
 class AttendancePolicy
 {
+    /**
+     * Worst GPS accuracy (metres) accepted as proof on its own, for a mosque fence radius.
+     * Indoor reception in a prayer hall is rarely better than ~60 m. Mirrors the
+     * Flutter MosqueFence.maxAccuracyM.
+     */
+    public static function maxGpsAccuracy(int $radiusM): int
+    {
+        return max(65, min(120, $radiusM));
+    }
+
     /** A transferable schedule grant contains no account data. The device signs it with each capture. */
     public static function issue(Campaign $campaign, Mosque $mosque, array $window): string
     {
