@@ -377,9 +377,8 @@ export default function PointsPanel({
   return (
     <div className="space-y-6 pb-28">
       {/* Header */}
-      <section className="fajr-pop-in flex flex-col gap-4 rounded-[28px] bg-[var(--night)] p-6 text-[var(--ivory)] lg:flex-row lg:items-center lg:justify-between">
+      <section className="console-deep fajr-pop-in flex flex-col gap-4 rounded-[28px] bg-[var(--night)] p-6 text-[var(--ivory)] lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <p className="text-xs font-bold text-[var(--amber)]">نظام النقاط</p>
           <h2 className="mt-1 text-2xl">تحكّم بكيف يكسب الطلاب نقاطهم</h2>
           <p className="mt-1 max-w-xl text-sm text-[var(--muted-dark)]">
             كل تعديل يُعاد احتسابه على كامل الموسم، ويظهر للطالب في تطبيقه مع شرح واضح لكل نقطة.
@@ -645,7 +644,8 @@ export default function PointsPanel({
 
       {/* Floating save bar */}
       <div
-        className={`fixed inset-x-4 bottom-4 z-40 mx-auto max-w-xl transition-all duration-300 [transition-timing-function:var(--ease-enter)] lg:right-[calc(18rem+1rem)] ${
+        inert={!dirty}
+        className={`console-points-save fixed inset-x-4 bottom-4 z-40 mx-auto max-w-xl transition-all duration-300 [transition-timing-function:var(--ease-enter)] lg:right-[calc(18rem+1rem)] ${
           dirty ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-24 opacity-0"
         }`}
       >

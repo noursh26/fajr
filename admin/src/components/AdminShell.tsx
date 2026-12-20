@@ -1664,7 +1664,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
         {/* ================================================================= */}
         {activeTab === "audit" && (
           <div className="space-y-5">
-            <div className="flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--night)] p-5 text-[var(--ivory)] sm:flex-row sm:flex-wrap sm:items-center sm:p-6">
+            <div className="console-deep flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--night)] p-5 text-[var(--ivory)] sm:flex-row sm:flex-wrap sm:items-center sm:p-6">
               <div className="flex min-w-0 items-center gap-3.5">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] bg-[var(--slate)] text-[var(--amber)]">
                   <Lock className="h-5 w-5" />

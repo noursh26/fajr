@@ -173,6 +173,10 @@ try {
       await page.waitForFunction(() => document.activeElement?.tagName === "H1");
       assert.equal(await nav.nth(i).getAttribute("aria-current"), "page");
       await page.waitForLoadState("networkidle");
+      if (i === 6 && env.FAJR_TEST_TILES === "1") {
+        await page.locator("img.leaflet-tile-loaded").first().waitFor({timeout:30000});
+        await page.waitForLoadState("networkidle");
+      }
       await check(prefix + i);
       const duration=page.locator('input[name="duration"]').first();
       if (await duration.count()) {

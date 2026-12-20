@@ -101,3 +101,19 @@
 }
 @media(max-width:380px){.admin-nav-tile,.admin-metric {padding:12px}.tab-dock {inset-inline:8px}}
 @media(prefers-reduced-transparency:reduce){.tab-dock__bar::before {background:var(--surface);backdrop-filter:none}}
+
+/* Inverse panels use the same deep surface in both themes. */
+.console-shell [class~="bg-[var(--night)]"],.console-shell [class~="bg-[var(--slate)]"][class~="text-[var(--ivory)]"] {
+  --night:#0f5240; --slate:#17654f; --ivory:#fffdf9; --muted-dark:#d5ede4; --amber:#f5ead0;
+}
+.console-shell .console-deep {background:var(--hero-deep);box-shadow:var(--shadow-tint),var(--hero-deep-edge)}
+.console-shell .console-deep .fajr-pill-present {background:#dbeae2;color:#0f5240}
+.console-shell .console-deep .fajr-pill-action {background:#f5e1e5;color:#672131}
+.console-shell .console-deep select {color:var(--label)}
+.console-points-save>div {flex-wrap:wrap;border-radius:var(--r-card)}
+.console-shell .console-points-save button:last-child {color:#0f5240;background:#dbeae2}
+@media(max-width:1023px){
+  .console-points-save {bottom:calc(86px + env(safe-area-inset-bottom))}
+  .console-points-save>div>span {flex-basis:100%}
+  .console-shell .console-points-save button {font-size:12px;padding-inline:9px}
+}
