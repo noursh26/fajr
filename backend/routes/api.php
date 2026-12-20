@@ -60,6 +60,9 @@ Route::prefix('v1')->group(function () {
 
     // Hidden Super Admin Console API (Stealth Gate runs BEFORE auth:sanctum -> silent 404 without secret gate key!)
     Route::prefix('admin')->middleware(['admin.gate', 'auth:sanctum', 'active', SerializeDecisions::class])->group(function () {
+        Route::get('/session', fn () => response()->json([
+            'user' => request()->user()->only(['id', 'name', 'username', 'role']),
+        ]));
         Route::get('/overview', [AdminDashboardController::class, 'overview']);
         Route::get('/mosques', [AdminDashboardController::class, 'listMosques']);
         Route::post('/mosques', [AdminDashboardController::class, 'storeMosque']);

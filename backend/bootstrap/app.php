@@ -1,5 +1,10 @@
 <?php
 
+use App\Http\Middleware\ConsoleSession;
+use App\Http\Middleware\EnsureActiveUser;
+use App\Http\Middleware\RequireCurrentApp;
+use App\Http\Middleware\VerifyAdminGate;
+use App\Http\Middleware\VerifyAppCheckRisk;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -14,13 +19,14 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->api(prepend: [
-            \App\Http\Middleware\VerifyAdminGate::class,
+            ConsoleSession::class,
+            VerifyAdminGate::class,
         ]);
         $middleware->alias([
-            'app.check.risk' => \App\Http\Middleware\VerifyAppCheckRisk::class,
-            'admin.gate' => \App\Http\Middleware\VerifyAdminGate::class,
-            'active' => \App\Http\Middleware\EnsureActiveUser::class,
-            'current.app' => \App\Http\Middleware\RequireCurrentApp::class,
+            'app.check.risk' => VerifyAppCheckRisk::class,
+            'admin.gate' => VerifyAdminGate::class,
+            'active' => EnsureActiveUser::class,
+            'current.app' => RequireCurrentApp::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

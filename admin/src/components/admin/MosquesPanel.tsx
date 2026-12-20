@@ -79,11 +79,15 @@ function useNow(intervalMs = 1000) {
 /* ====================================================================== */
 
 export default function MosquesPanel({
+  creating, onCreate, onDismiss,
   token,
   mosques,
   loading,
   onChanged,
 }: {
+  creating: boolean;
+  onCreate: () => void;
+  onDismiss: () => void;
   token: string;
   mosques: MosqueItem[];
   loading: boolean;
@@ -91,7 +95,9 @@ export default function MosquesPanel({
 }) {
   const toast = useToast();
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [editing, setEditing] = useState<MosqueItem | "new" | null>(null);
+  const [selectedEdit, setEditing] = useState<MosqueItem | null>(null);
+  const editing = creating ? "new" : selectedEdit;
+  const closeEditor = () => { setEditing(null); if (creating) onDismiss(); };
   const [deleting, setDeleting] = useState<MosqueItem | null>(null);
   const [testing, setTesting] = useState<MosqueItem | null>(null);
   const [filter, setFilter] = useState("");
@@ -124,7 +130,7 @@ export default function MosquesPanel({
           className="fajr-input sm:max-w-xs"
           aria-label="تصفية المساجد"
         />
-        <button type="button" onClick={() => setEditing("new")} className="fajr-btn fajr-btn-primary">
+        <button type="button" onClick={onCreate} className="fajr-btn fajr-btn-primary">
           <Plus className="h-4 w-4" />
           إضافة مسجد من الخريطة
         </button>
@@ -144,7 +150,7 @@ export default function MosquesPanel({
           title="لا توجد مساجد بعد"
           body="أضف أول مسجد بتحديد موقعه على الخريطة — سيظهر للطلاب فوراً في التسجيل."
           action={
-            <button type="button" onClick={() => setEditing("new")} className="fajr-btn fajr-btn-primary">
+            <button type="button" onClick={onCreate} className="fajr-btn fajr-btn-primary">
               <Plus className="h-4 w-4" /> إضافة مسجد
             </button>
           }
@@ -170,10 +176,10 @@ export default function MosquesPanel({
           token={token}
           mosque={editing === "new" ? null : editing}
           others={mosques.filter((m) => editing === "new" || m.id !== editing.id)}
-          onClose={() => setEditing(null)}
+          onClose={closeEditor}
           onSaved={(msg) => {
             toast("success", msg);
-            setEditing(null);
+            closeEditor();
             onChanged();
           }}
         />
@@ -354,7 +360,7 @@ function MosqueEditor({
       open
       wide
       title={mosque ? `تعديل ${mosque.name}` : "إضافة مسجد جديد"}
-      subtitle="حدّد المكان على الخريطة، والباقي نملؤه لك"
+      subtitle="اختر الموقع وأدخل بيانات المسجد وراجع المواقيت"
       onClose={onClose}
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -368,7 +374,7 @@ function MosqueEditor({
         </div>
       }
     >
-      <div className="space-y-6">
+      <div className="mosque-editor">
         <section className="space-y-3">
           <h3 className="text-sm font-bold text-[var(--night)]">١. موقع المسجد</h3>
           <MapPicker
@@ -385,7 +391,7 @@ function MosqueEditor({
             others={othersOnMap}
           />
           {errors.point && <p className="fajr-shake-x text-[11px] font-bold text-[var(--crimson)]">{errors.point}</p>}
-          {placeLabel && <p className="text-[11px] leading-5 text-[var(--dusk)]">📍 {placeLabel}</p>}
+          {placeLabel && <p className="text-[11px] leading-5 text-[var(--dusk)]">{placeLabel}</p>}
           <Field label={`نطاق التسجيل حول المسجد: ${radius} متر`} hint="يجب أن يكون الطالب داخل هذه الدائرة ليُقبل تسجيله. 80–150 م مناسب لمعظم المساجد.">
             <input type="range" min={30} max={500} step={10} value={radius} onChange={(e) => setRadius(+e.target.value)} className="w-full accent-[var(--accent-light)]" />
           </Field>

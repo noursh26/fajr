@@ -136,6 +136,7 @@ if (rawSecretPath) {
     "<IfModule mod_headers.c>",
     '    Header always set X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"',
     '    Header always set Referrer-Policy "no-referrer"',
+    '    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(self)"',
     '    Header always set Cache-Control "no-store, no-cache, must-revalidate, private"',
     '    Header always set X-LiteSpeed-Cache-Control "no-cache"',
     "</IfModule>",

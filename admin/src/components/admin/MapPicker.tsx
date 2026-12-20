@@ -28,6 +28,17 @@ const TILES = {
   },
 } as const;
 
+function textLabel(name: string) {
+  const span = document.createElement("span");
+  span.textContent = name;
+  return span;
+}
+
+function tiles(L: typeof Leaflet, type: keyof typeof TILES) {
+  const source = TILES[type];
+  return L.tileLayer(source.url, { attribution: source.attribution, referrerPolicy: "origin", maxZoom: 19 });
+}
+
 function pinIcon(L: typeof Leaflet, color = "#15242f", size = 38) {
   return L.divIcon({
     className: "fajr-map-pin",
@@ -68,6 +79,7 @@ export default function MapPicker({
   const markerRef = useRef<Leaflet.Marker | null>(null);
   const circleRef = useRef<Leaflet.Circle | null>(null);
   const tileRef = useRef<Leaflet.TileLayer | null>(null);
+  const pendingCenter = useRef<LatLng | null>(null);
   const othersRef = useRef<Leaflet.LayerGroup | null>(null);
   const onChangeRef = useRef(onChange);
   const onPlaceRef = useRef(onPlace);
@@ -77,6 +89,7 @@ export default function MapPicker({
   const [hits, setHits] = useState<PlaceHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [tileError, setTileError] = useState(false);
   const [locating, setLocating] = useState(false);
 
   useEffect(() => {
@@ -89,7 +102,7 @@ export default function MapPicker({
     try {
       const res = await fetch(
         `https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=ar&lat=${p.lat}&lon=${p.lng}`,
-        { headers: { Accept: "application/json" } }
+        { referrerPolicy: "origin", headers: { Accept: "application/json" } }
       );
       const data = (await res.json()) as PlaceHit;
       onPlaceRef.current?.({ city: cityFrom(data.address), label: data.display_name });
@@ -105,10 +118,11 @@ export default function MapPicker({
       const L = await import("leaflet");
       if (disposed || !host.current || mapRef.current) return;
       leafletRef.current = L;
-      const start = value ?? { lat: 31.9539, lng: 35.9106 };
-      const map = L.map(host.current, { zoomControl: false, attributionControl: true }).setView([start.lat, start.lng], value ? 17 : 12);
+      const selected = pendingCenter.current ?? value;
+      const start = selected ?? { lat: 31.9539, lng: 35.9106 };
+      const map = L.map(host.current, { zoomControl: false, attributionControl: true }).setView([start.lat, start.lng], selected ? 17 : 12);
       L.control.zoom({ position: "bottomleft" }).addTo(map);
-      tileRef.current = L.tileLayer(TILES.map.url, { attribution: TILES.map.attribution, maxZoom: 19 }).addTo(map);
+
       othersRef.current = L.layerGroup().addTo(map);
       map.on("click", (e: Leaflet.LeafletMouseEvent) => {
         const p = { lat: +e.latlng.lat.toFixed(7), lng: +e.latlng.lng.toFixed(7) };
@@ -118,7 +132,7 @@ export default function MapPicker({
       mapRef.current = map;
       setReady(true);
       // Leaflet measures its box once; re-measure after the drawer animation finishes.
-      setTimeout(() => map.invalidateSize(), 360);
+      setTimeout(() => { if (!disposed) map.invalidateSize(); }, 360);
     })();
     return () => {
       disposed = true;
@@ -168,7 +182,7 @@ export default function MapPicker({
     othersRef.current.clearLayers();
     others.forEach((m) =>
       L.circleMarker([m.lat, m.lng], { radius: 6, color: "#15242f", weight: 2, fillColor: "#b9dfcd", fillOpacity: 1 })
-        .bindTooltip(m.name, { direction: "top" })
+        .bindTooltip(textLabel(m.name), { direction: "top" })
         .addTo(othersRef.current!)
     );
   }, [others, ready]);
@@ -177,21 +191,41 @@ export default function MapPicker({
     const L = leafletRef.current;
     const map = mapRef.current;
     if (!ready || !L || !map) return;
-    tileRef.current?.remove();
-    const t = TILES[layer];
-    tileRef.current = L.tileLayer(t.url, { attribution: t.attribution, maxZoom: 19 }).addTo(map);
+
+    const source = tiles(L, layer);
+    tileRef.current = source;
+    source.once("tileerror", () => {
+      if (tileRef.current !== source) return;
+      if (layer === "map") setLayer("satellite");
+      setTileError(true);
+    }).addTo(map);
+    return () => { source.off("tileerror"); source.remove(); };
   }, [layer, ready]);
 
   async function search(e?: React.FormEvent) {
     e?.preventDefault();
     const q = query.trim();
-    if (q.length < 2) return;
+    const pair = q.split(/[,،]/).map((v) => v.trim());
+    if (pair.length === 2 && pair.every(v => /^-?\d+(?:\.\d+)?$/.test(v))) {
+      const [lat, lng] = pair.map(Number);
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        setSearchError("تحقّق من خط العرض وخط الطول.");
+        return;
+      }
+      pendingCenter.current = {lat, lng};
+      onChange({lat, lng});
+      setSearchError(null);
+      setHits([]);
+      mapRef.current?.setView([lat, lng], 17);
+      return;
+    }
+    if (q.length < 2 || searching) return;
     setSearching(true);
     setSearchError(null);
     try {
       const res = await fetch(
         `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&accept-language=ar&limit=6&q=${encodeURIComponent(q)}`,
-        { headers: { Accept: "application/json" } }
+        { referrerPolicy: "origin", headers: { Accept: "application/json" } }
       );
       const data = (await res.json()) as PlaceHit[];
       setHits(data);
@@ -212,7 +246,7 @@ export default function MapPicker({
   }
 
   function locateMe() {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation) { setSearchError("الموقع غير متاح. أدخل الإحداثيات أو حدّد المكان على الخريطة."); return; }
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -222,7 +256,7 @@ export default function MapPicker({
         mapRef.current?.flyTo([p.lat, p.lng], 18, { duration: 0.9 });
         setLocating(false);
       },
-      () => setLocating(false),
+      () => { setLocating(false); setSearchError("تعذّر تحديد موقعك. اسمح بالوصول للموقع أو أدخل الإحداثيات."); },
       { enableHighAccuracy: true, timeout: 10000 }
     );
   }
@@ -232,9 +266,10 @@ export default function MapPicker({
       <form onSubmit={search} className="relative">
         <Search className="pointer-events-none absolute inset-y-0 my-auto h-4 w-4 text-[var(--dusk)]" style={{ insetInlineStart: 14 }} />
         <input
+          dir="auto"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="ابحث عن المسجد أو الحي… ثم اضغط Enter"
+          placeholder="اسم المسجد أو الحي أو الإحداثيات"
           className="fajr-input"
           style={{ paddingInlineStart: 38, paddingInlineEnd: 90 }}
           aria-label="بحث عن مكان على الخريطة"
@@ -255,6 +290,8 @@ export default function MapPicker({
           </ul>
         )}
       </form>
+      <p className="text-xs text-[var(--dusk)]">يمكنك لصق الإحداثيات مباشرةً، مثال <bdi>31.9539, 35.9106</bdi></p>
+      {tileError && <p role="status" className="text-xs">تعذّر تحميل بعض الصور. جرّب الطبقة الأخرى أو أدخل الإحداثيات.</p>}
       {searchError && <p className="text-[11px] font-bold text-[var(--crimson)]">{searchError}</p>}
 
       <div className="relative overflow-hidden rounded-[18px] border border-[var(--border)]" style={{ height }}>
@@ -263,7 +300,7 @@ export default function MapPicker({
         <div className="absolute top-2 z-[500] flex flex-col gap-1.5" style={{ insetInlineEnd: 8 }}>
           <button
             type="button"
-            onClick={() => setLayer(layer === "map" ? "satellite" : "map")}
+            onClick={() => {setTileError(false); setLayer(layer === "map" ? "satellite" : "map");}}
             className="fajr-press inline-flex items-center gap-1.5 rounded-[12px] bg-[var(--ivory)] px-3 py-2 text-[11px] font-bold text-[var(--night)] shadow"
           >
             <Layers className="h-3.5 w-3.5" />
@@ -327,7 +364,12 @@ export function MosquesOverviewMap({
       leafletRef.current = L;
       const map = L.map(host.current, { zoomControl: false, scrollWheelZoom: false }).setView([31.95, 35.91], 8);
       L.control.zoom({ position: "bottomleft" }).addTo(map);
-      L.tileLayer(TILES.map.url, { attribution: TILES.map.attribution, maxZoom: 19 }).addTo(map);
+      const base = tiles(L, "map");
+      base.once("tileerror", () => {
+        if (disposed) return;
+        base.remove();
+        tiles(L, "satellite").addTo(map);
+      }).addTo(map);
       groupRef.current = L.featureGroup().addTo(map);
       mapRef.current = map;
       setReady(true);
@@ -349,7 +391,7 @@ export function MosquesOverviewMap({
       const selected = m.id === selectedId;
       L.circle([m.lat, m.lng], { radius: m.radius, color: m.test ? "#f4bb70" : "#95521e", weight: 1, fillOpacity: 0.12 }).addTo(group);
       L.marker([m.lat, m.lng], { icon: pinIcon(L, m.test ? "#95521e" : selected ? "#1d5d46" : "#15242f", selected ? 44 : 34), title: m.name })
-        .bindTooltip(m.name + (m.test ? " · وضع تجريبي" : ""), { direction: "top", offset: [0, -30] })
+        .bindTooltip(textLabel(m.name + (m.test ? " · وضع تجريبي" : "")), { direction: "top", offset: [0, -30] })
         .on("click", () => onSelectRef.current?.(m.id))
         .addTo(group);
     });

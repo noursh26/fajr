@@ -1,8 +1,5 @@
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
-let adminGate = "";
-export const clearAdminGate = () => { adminGate = ""; };
-
 export interface AuthUser {
   id: number;
   name: string;
@@ -375,19 +372,14 @@ async function request<T>(
     ...(options.headers as Record<string, string> | undefined),
   };
 
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  if (adminGate) {
-    headers["X-Fajr-Admin-Gate"] = adminGate;
-  }
+  if (token) headers["X-Fajr-Console"] = token;
 
   const timeout = AbortSignal.timeout(25000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let res: Response;
   let body: unknown;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...options, signal, headers, cache: "no-store" });
+    res = await fetch(`${API_BASE}${path}`, { ...options, signal, headers, redirect: "error", cache: "no-store" });
     body = res.status === 204 ? {} : await res.json().catch(() => null);
   } catch (error) {
     if (options.signal?.aborted) throw error;
@@ -477,13 +469,15 @@ export const fajrApi = {
   revertPointAdjustment: (token: string, id: number) =>
     request<{ reverted: boolean }>(`/admin/point-adjustments/${id}`, token, { method: "DELETE" }),
   login: (identifier: string, password: string, gate: string, otp: string) => {
-    adminGate = gate;
-    return request<{ token: string; user: AuthUser }>("/auth/login", null, {
+    return request<{ console_id?: string; token?: string; user: AuthUser }>("/auth/login", null, {
+      headers: { "X-Fajr-Console": "start", "X-Fajr-Admin-Gate": gate },
       method: "POST",
       body: JSON.stringify({ identifier, password, otp, platform: "web" }),
     });
   },
 
+  resume: (id: string) => request<{ user: Pick<AuthUser, "id" | "name" | "role" | "username"> }>("/admin/session", id),
+  logoutOther: (token: string) => request("/auth/logout", null, { method: "POST", headers: {Authorization: `Bearer ${token}`} }),
   logout: (token: string) =>
     request<{ logged_out: boolean }>("/auth/logout", token, { method: "POST" }),
 
@@ -618,14 +612,9 @@ export const fajrApi = {
     ),
 
   downloadAttendanceCsv: async (token: string) => {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-    };
-    if (adminGate) {
-      headers["X-Fajr-Admin-Gate"] = adminGate;
-    }
+    const headers = { "X-Fajr-Console": token };
     const res = await fetch(`${API_BASE}/admin/export/attendance.csv`, {
-      headers,
+      headers, redirect: "error",
     });
     if (!res.ok) throw new Error("فشل تصدير ملف الحضور.");
     const blob = await res.blob();

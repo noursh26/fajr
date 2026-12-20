@@ -1,3 +1,4 @@
+import "@/components/admin/console.css";
 import AdminShell from "@/components/AdminShell";
 
 export const metadata = {

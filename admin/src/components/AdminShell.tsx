@@ -1,19 +1,15 @@
 "use client";
 
-import { ApiError, clearAdminGate } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity,
-  Award,
-  Building2,
+  ArrowLeft,
   CalendarCog,
   CheckCircle2,
   Download,
-  Eye,
   Flag,
   KeyRound,
   Lock,
-  LogOut,
   Plus,
   RefreshCw,
   Search,
@@ -40,20 +36,12 @@ import UserDrawer from "./admin/UserDrawer";
 import { AddCheckinDrawer, CreateCampaignDrawer, DeleteCampaignDialog, EditCheckinDrawer } from "./admin/RecordDialogs";
 import { ToastProvider, useToast } from "./admin/ui";
 import TrustOverrideModal from "./TrustOverrideModal";
-import { DawnMotivationBanner, resolveFajrTier } from "./ui/FajrMotivationWidgets";
+import { resolveFajrTier } from "./ui/FajrMotivationWidgets";
 
-type TabId =
-  | "overview"
-  | "checkins"
-  | "users"
-  | "campaigns"
-  | "points"
-  | "transparency"
-  | "mosques"
-  | "audit";
+import { ConsoleNav, currentSection, Destinations, sectionTitle, Tile, type TabId } from "./admin/ConsoleNav";
+import { Buildings, CheckCircle, GraduationCap, UsersThree, type Icon } from "@phosphor-icons/react";
 
-const TOKEN_STORAGE_KEY = "fajr_admin_token";
-const USER_STORAGE_KEY = "fajr_admin_user";
+const TAB_KEY = "fajr.console.tab";
 
 function ageLabel(age: string): string {
   switch (age) {
@@ -119,9 +107,7 @@ export default function AdminShell() {
   // search results, sensitive data or dialogs from the previous account.
   const [session, setSession] = useState({ key: 0, message: "" });
   const reset = useCallback((message = "") => {
-    clearAdminGate();
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(USER_STORAGE_KEY);
+    sessionStorage.removeItem(TAB_KEY);
     setSession((prev) => ({ key: prev.key + 1, message }));
   }, []);
   return (
@@ -132,11 +118,12 @@ export default function AdminShell() {
 }
 
 function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => void; initialMessage: string }) {
-  const menuToggle = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const revision = useRef(0);
   const [token, setToken] = useState<string | null>(null);
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authUser, setAuthUser] = useState<Pick<AuthUser, "id" | "name" | "role" | "username"> | null>(null);
+  const [restoring, setRestoring] = useState(true);
+  const [newMosque, setNewMosque] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
 
   // Login form state
@@ -178,7 +165,6 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
   const [showNewCampaign, setShowNewCampaign] = useState(false);
   const [deleteCampaign, setDeleteCampaign] = useState<CampaignItem | null>(null);
   const [showAddUser, setShowAddUser] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // New user form
   const [newUserName, setNewUserName] = useState("");
@@ -190,8 +176,41 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
 
 
   useEffect(() => {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(USER_STORAGE_KEY);
+    let live = true;
+    function syncSection() {
+      setActiveTab(currentSection());
+      setNewMosque(location.hash === "#mosques/new");
+    }
+    const restore = async () => {
+      await Promise.resolve();
+      if (!live) return;
+      syncSection();
+      try {
+        document.documentElement.dataset.consoleTheme = localStorage.getItem("console.theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        sessionStorage.removeItem("fajr_admin_token");
+        sessionStorage.removeItem("fajr_admin_user");
+        const id = sessionStorage.getItem(TAB_KEY);
+        if (!id) return;
+        const { user } = await fajrApi.resume(id);
+        if (live && user.role === "super_admin") {
+          setAuthUser(user);
+          setToken(id);
+        }
+      } catch (error) {
+        if (!live) return;
+        if (error instanceof ApiError && [401, 403].includes(error.status)) {
+          sessionStorage.removeItem(TAB_KEY);
+          setLoginError("انتهت الجلسة. سجّل الدخول مجدداً.");
+        } else {
+          setLoginError("تعذّر استعادة الجلسة. تحقّق من الاتصال وأعد تحميل الصفحة.");
+        }
+      } finally {
+        if (live) setRestoring(false);
+      }
+    };
+    void restore();
+    window.addEventListener("hashchange", syncSection);
+    return () => { live = false; window.removeEventListener("hashchange", syncSection); };
   }, []);
 
   const pushToast = useToast();
@@ -305,20 +324,11 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
     return () => window.removeEventListener("fajr:session-expired", onExpired);
   }, [reset, token]);
 
-  useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      setMobileMenuOpen(false);
-      menuToggle.current?.focus();
-    };
-    window.addEventListener("keydown", dismiss);
-    return () => window.removeEventListener("keydown", dismiss);
-  }, [mobileMenuOpen]);
-
-  function navigate(tab: TabId) {
+  function navigate(tab: TabId, create = false) {
+    const hash = "#" + tab + (create ? "/new" : "");
+    if (location.hash !== hash) history.pushState(null, "", hash);
+    setNewMosque(create);
     setActiveTab(tab);
-    setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: "instant" });
     requestAnimationFrame(() => title.current?.focus({ preventScroll: true }));
   }
@@ -338,14 +348,15 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
       const res = await fajrApi.login(identifier.trim(), password, String(data.get("gate") || "").trim(), String(data.get("otp") || "").trim());
       setPassword("");
       if (res.user.role !== "super_admin") {
-        void fajrApi.logout(res.token).catch(() => {});
+        if (res.token) void fajrApi.logoutOther(res.token).catch(() => {});
         setLoginError("هذه اللوحة مخصصة لمدير النظام فقط.");
         return;
       }
-      setToken(res.token);
+      if (!res.console_id) throw new Error("تعذّر بدء جلسة الإدارة. أعد تحميل الصفحة.");
+      sessionStorage.setItem(TAB_KEY, res.console_id);
+      setToken(res.console_id);
       setAuthUser(res.user);
     } catch (err) {
-      clearAdminGate();
       setLoginError(err instanceof ApiError && err.status === 401
         ? "تعذّر الدخول. راجع البريد أو اسم المستخدم وكلمة المرور ومفتاح الإدارة، ورمز المصادقة إن كان مفعّلاً."
         : err instanceof Error ? err.message : "تعذّر تسجيل الدخول.");
@@ -356,6 +367,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
 
   function handleLogout() {
     if (token) void fajrApi.logout(token).catch(() => {});
+    history.replaceState(null, "", location.pathname);
     reset();
   }
 
@@ -432,44 +444,16 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
   }
 
   // ===========================================================================
-  // HIDDEN CONSOLE LOGIN SCREEN (Compact above-the-fold on mobile 390x844)
-  // ===========================================================================
+  if (restoring) return <div className="console-wait" role="status"><RefreshCw className="animate-spin" /> جارٍ فتح لوحة الإدارة…</div>;
   if (!token || !authUser) {
     return (
-      <div className="fajr-cover-hero flex min-h-dvh items-center justify-center px-4 py-6 text-[var(--ivory)] sm:px-5 sm:py-10">
-        <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
-          {/* Editorial Dawn Copy (Compact on mobile so login card sits above the fold) */}
-          <div className="min-w-0 space-y-3 sm:space-y-5 lg:col-span-7">
+      <main className="console-login">
+        <section>
+          <div>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/brand/lockup-light.png"
-              alt="رجال الفجر"
-              className="h-10 w-auto object-contain sm:h-14 lg:h-16"
-            />
-            <div className="text-xs font-bold text-[var(--amber)] sm:text-sm">
-              بوابة الإدارة الخاصّة · وصول مقيّد
-            </div>
-            <h1 className="font-display text-3xl leading-[1.3] text-[var(--ivory)] sm:text-5xl">
-              على الفجر <span className="text-[var(--amber)]">منلتقي.</span>
-            </h1>
-            <p className="hidden max-w-md text-base leading-8 text-[var(--ivory)]/88 lg:block">
-              إدارة المساجد والمواقيت، ضبط الثقة المطلقة، مراجعة الشفافية
-              الرقابية، وسجل التدقيق الكمّي الموقّع بـ ML-DSA-65.
-            </p>
-          </div>
-
-          {/* Login Card (Elevated Fajr Night Panel) */}
-          <div className="min-w-0 lg:col-span-5">
-            <div className="rounded-[24px] border border-[var(--ivory)]/14 bg-[var(--night)]/94 p-5 shadow-2xl backdrop-blur-md sm:p-8">
-              <div className="mb-5 space-y-1 sm:mb-6">
-                <div className="text-xs font-bold text-[var(--amber)]">
-                  بوابة الإدارة الآمنة
-                </div>
-                <h2 className="font-display text-xl text-[var(--ivory)] sm:text-2xl">
-                  تسجيل الدخول
-                </h2>
-              </div>
-
+            <img src="/brand/lockup-night.png" alt="رجال الفجر" width="146" className="console-logo" />
+            <h2>تسجيل الدخول</h2>
+            <p>أدخل بيانات حساب الإدارة للمتابعة.</p>
               <form onSubmit={handleLogin} className="space-y-4">
                 <div className="space-y-1.5">
                   <label
@@ -549,252 +533,29 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                 </button>
               </form>
 
-              <div className="mt-5 flex items-center justify-between border-t border-[var(--ivory)]/10 pt-4 text-xs text-[var(--muted-dark)] sm:mt-6">
-                <span className="flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--amber)]" />
-                  توثيق ML-DSA-65 + SHA3-256
-                </span>
-                <span>Zero-Trust</span>
-              </div>
-            </div>
+            <p className="login-note"><Lock size={16}/> تبقى جلستك في هذا التبويب عند تحديث الصفحة.</p>
           </div>
-        </div>
-      </div>
+        </section>
+      </main>
     );
   }
 
-  // ===========================================================================
-  // AUTHENTICATED ADMIN DASHBOARD (Matches Fajr-Brand-Kit/examples/admin.png)
-  // ===========================================================================
   const pendingFreezesCount = freezes.filter((f) => f.status === "pending").length;
 
-  const navItems: {
-    id: TabId;
-    label: string;
-    eyebrow: string;
-    icon: React.ReactNode;
-    badge?: number;
-  }[] = [
-    {
-      id: "overview",
-      label: "حضور اليوم والإجماع",
-      eyebrow: "النظرة العامة · الإجماع اللامركزي",
-      icon: <Activity className="h-4 w-4" />,
-    },
-    {
-      id: "checkins",
-      label: "سجلات الحضور والالتزام",
-      eyebrow: "المراجعة · سجلات الحضور الموثّقة",
-      icon: <Award className="h-4 w-4" />,
-    },
-    {
-      id: "users",
-      label: "المشرفون والطلاب",
-      eyebrow: "الثقة التدريجية · القائمة المطلقة",
-      icon: <Users className="h-4 w-4" />,
-    },
-    {
-      id: "campaigns",
-      label: "الحملة والأعذار",
-      eyebrow: "إدارة الحملة · طلبات التجميد",
-      icon: <CalendarCog className="h-4 w-4" />,
-      badge: pendingFreezesCount || undefined,
-    },
-    {
-      id: "points",
-      label: "نظام النقاط",
-      eyebrow: "القواعد · النقاط المتزايدة · التعديل اليدوي",
-      icon: <Sparkles className="h-4 w-4" />,
-    },
-    {
-      id: "transparency",
-      label: "الشفافية الرقابية",
-      eyebrow: "متابعة المشرفين · نصاب التأييد",
-      icon: <Eye className="h-4 w-4" />,
-      badge:
-        overview?.metrics.disputed_count ||
-        overview?.metrics.awaiting_quorum ||
-        undefined,
-    },
-    {
-      id: "mosques",
-      label: "المساجد والمواقيت",
-      eyebrow: "المساجد المشاركة · مواقيت الفجر",
-      icon: <Building2 className="h-4 w-4" />,
-    },
-    {
-      id: "audit",
-      label: "سجل التدقيق الكمّي",
-      eyebrow: "NIST FIPS 204 · ML-DSA-65 + SHA3-256",
-      icon: <Lock className="h-4 w-4" />,
-    },
-  ];
-
-  const activeNav = navItems.find((n) => n.id === activeTab) || navItems[0];
-
   return (
-    <div className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--paper)] text-[var(--night)] lg:flex-row">
-      {/* Sidebar — Deep Fajr Night (#15242F), sticky compact header on mobile */}
-      <aside className="sticky top-0 z-30 flex max-h-dvh w-full flex-col justify-between overflow-y-auto overscroll-contain bg-[var(--night)] px-4 py-2.5 text-[var(--ivory)] shadow-md lg:h-dvh lg:w-72 lg:shrink-0 lg:px-6 lg:py-8 lg:shadow-none">
-        <div>
-          {/* Official Lockup (clear space, zero distortion/shadow) */}
-          <div className="flex items-center justify-between lg:mb-10">
-            <a href="./" className="block py-0.5">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/brand/lockup-light.png"
-                alt="رجال الفجر"
-                className="h-8 w-auto object-contain lg:h-11"
-              />
-            </a>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              ref={menuToggle}
-              aria-expanded={mobileMenuOpen}
-              aria-controls="admin-sidebar-nav"
-              className="fajr-press inline-flex min-h-11 items-center justify-center rounded-[14px] bg-[var(--slate)] px-4 py-2 text-xs font-bold text-[var(--amber)] lg:hidden"
-            >
-              {mobileMenuOpen ? "إغلاق" : "القائمة"}
-            </button>
+    <div className="console-shell">
+      <ConsoleNav active={activeTab} navigate={navigate} name={authUser.name} logout={handleLogout}
+        badges={{campaigns: pendingFreezesCount, transparency: overview?.metrics.disputed_count, checkins: overview?.metrics.awaiting_quorum}} />
+      <main className="console-main">
+        <header className="console-header">
+          <div>
+            <h1 ref={title} tabIndex={-1} key={activeTab}>{sectionTitle(activeTab)}</h1>
+            {overview && <p>{activeTab === "overview" ? "المساجد " + overview.metrics.total_mosques + " · الطلاب " + overview.metrics.total_students : overview.campaign?.name} · <bdi>{overview.today}</bdi></p>}
           </div>
-
-          <nav
-            id="admin-sidebar-nav"
-            aria-label="أقسام لوحة الإدارة"
-            className={`mt-4 space-y-1.5 lg:mt-0 lg:block ${
-              mobileMenuOpen ? "block" : "hidden"
-            }`}
-          >
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => navigate(item.id)}
-                  className={`flex min-h-11 w-full items-center justify-between rounded-[18px] px-4 py-3 text-sm transition ${
-                    active
-                      ? "bg-[var(--slate)] font-bold text-[var(--amber)]"
-                      : "font-medium text-[var(--ivory)]/80 hover:bg-[var(--slate)]/55 hover:text-[var(--ivory)]"
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <span className={active ? "text-[var(--amber)]" : "text-[var(--muted-dark)]"}>
-                      {item.icon}
-                    </span>
-                    {item.label}
-                  </span>
-                  {item.badge ? (
-                    <span className="tabular-nums rounded-full bg-[var(--amber)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--night)]">
-                      {item.badge}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Sidebar Footer */}
-        <div
-          className={`mt-5 space-y-4 border-t border-[var(--ivory)]/10 pt-4 lg:mt-8 lg:block lg:pt-5 ${
-            mobileMenuOpen ? "block" : "hidden"
-          }`}
-        >
-          <div className="rounded-[18px] bg-[var(--slate)] p-4">
-            <div className="flex items-center gap-2 text-xs font-bold text-[var(--present)]">
-              <Lock className="h-3.5 w-3.5 shrink-0" />
-              سلسلة ML-DSA-65 الكمّية
-            </div>
-            <p className="mt-1 text-[11px] text-[var(--muted-dark)]">
-              {auditVerification?.valid
-                ? `تم فحص ${auditVerification.checked} من ${auditVerification.total} سجلًا`
-                : "جارٍ التحقق الرياضي..."}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div className="min-w-0 space-y-0.5">
-              <div className="truncate text-xs font-bold text-[var(--ivory)]">
-                {authUser.name}
-              </div>
-              <div className="text-[11px] text-[var(--muted-dark)]">
-                وصول إداري مقيّد · noindex
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] text-[var(--muted-dark)] transition hover:bg-[var(--slate)] hover:text-[var(--ivory)]"
-              title="تسجيل الخروج"
-              aria-label="تسجيل الخروج"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Warm Paper Canvas (#F4EAD8) */}
-      <main className="min-w-0 max-w-full flex-1 overflow-x-clip px-4 py-3.5 sm:px-8 sm:py-7 lg:px-12 lg:py-10">
-        {/* Compact mobile header so core metrics/data appear above the fold without scrolling */}
-        <header className="mb-4 flex flex-col justify-between gap-2.5 sm:mb-8 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
-          <div className="min-w-0 space-y-0.5 sm:space-y-1">
-            <div className="hidden text-xs font-bold text-[var(--accent-light)] sm:block">
-              {activeNav.eyebrow}
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <h1 ref={title} tabIndex={-1} key={activeTab} className="fajr-section-title font-display text-xl text-[var(--night)] sm:text-3xl lg:text-4xl">
-                {activeNav.label}
-              </h1>
-              <button
-                type="button"
-                onClick={refreshAll}
-                disabled={loading}
-                aria-label="تحديث البيانات"
-                className="fajr-press inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-[14px] bg-[var(--ivory)] px-3 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-white sm:hidden"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-                تحديث
-              </button>
-            </div>
-            <p className="text-xs leading-5 text-[var(--dusk)] sm:text-sm sm:leading-6">
-              {overview?.campaign?.name || "حملة رجال الفجر"} ·{" "}
-              <strong className="text-[var(--night)]">
-                {overview?.campaign?.checkin_window_minutes || 45} د
-              </strong>{" "}
-              ·{" "}
-              <span dir="ltr" className="font-mono text-xs font-semibold">
-                {overview?.today || "—"}
-              </span>
-            </p>
-          </div>
-
-          <div className="hidden flex-wrap items-center gap-2.5 sm:flex">
-            {overview?.pqc_audit_integrity && (
-              <div
-                className={`fajr-pill !px-3 !py-1.5 !text-xs ${
-                  overview.pqc_audit_integrity.valid
-                    ? "fajr-pill-present"
-                    : "fajr-pill-action"
-                }`}
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                {overview.pqc_audit_integrity.valid
-                  ? "توثيق كمّي سليم (ML-DSA-65)"
-                  : "تنبيه سلامة السلسلة"}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={refreshAll}
-              disabled={loading}
-              className="fajr-press inline-flex min-h-11 items-center gap-2 rounded-[14px] bg-[var(--ivory)] px-4 py-2 text-xs font-bold text-[var(--night)] transition hover:bg-white"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-              تحديث
+          <div>
+            {activeTab === "overview" && <button className="fajr-btn fajr-btn-primary" onClick={() => navigate("mosques", true)}><Plus size={19}/> إضافة مسجد</button>}
+            <button type="button" onClick={refreshAll} disabled={loading} className="console-refresh" aria-label="تحديث البيانات">
+              <RefreshCw size={17} className={loading ? "animate-spin" : ""}/> <span>تحديث</span>
             </button>
           </div>
         </header>
@@ -819,48 +580,53 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
         {/* TAB 1: OVERVIEW                                                    */}
         {/* ================================================================= */}
         {activeTab === "overview" && overview && (
-          <div className="space-y-6 sm:space-y-8">
-            {/* Warm Sand KPI Boxes FIRST so core data is visible immediately on mobile without scrolling */}
-            <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-              <StatCard
-                label="تم التسجيل اليوم"
-                value={overview.metrics.today_approved}
-                sub={`${overview.metrics.awaiting_quorum} قيد المراجعة`}
-                pillClass="fajr-pill-present"
-                icon={<CheckCircle2 className="h-4 w-4" />}
-              />
-              <StatCard
-                label="قائمة الثقة المطلقة"
-                value={overview.metrics.absolute_trusted_count}
-                sub={`من أصل ${overview.metrics.total_coordinators} مشرفين`}
-                pillClass="fajr-pill-pending"
-                icon={<Sparkles className="h-4 w-4" />}
-              />
-              <StatCard
-                label="الطلاب المشاركون"
-                value={overview.metrics.total_students}
-                sub={`${overview.metrics.total_mosques} مساجد نشطة`}
-                pillClass="fajr-pill-unrecorded"
-                icon={<Users className="h-4 w-4" />}
-              />
-              <StatCard
-                label="بحاجة لإجراء"
-                value={
-                  overview.metrics.disputed_count +
-                  overview.metrics.sybil_islands_rejected
-                }
-                sub={`${overview.metrics.disputed_count} اعتراض · ${overview.metrics.sybil_islands_rejected} معزولة`}
-                pillClass="fajr-pill-action"
-                icon={<ShieldAlert className="h-4 w-4" />}
-              />
+          <div className="console-overview">
+            <div className="admin-grid">
+              <StatCard label="الطلاب" value={overview.metrics.total_students} icon={UsersThree} tone="green"/>
+              <StatCard label="المشرفون" value={overview.metrics.total_coordinators} icon={GraduationCap} tone="petrol"/>
+              <StatCard label="المساجد" value={overview.metrics.total_mosques} icon={Buildings} tone="ink"/>
+              <StatCard label="تم التسجيل اليوم" value={overview.metrics.today_approved} icon={CheckCircle} tone="green"/>
             </div>
+            <Destinations navigate={navigate}/>
+            <div className="admin-records">
+              <section className="admin-section"><h2 className="admin-section__heading">حالة الحضور</h2>
+                <div className="ui-card console-actions">
+                  <button onClick={() => navigate("checkins")}><CheckCircle2/>حضور قيد المراجعة<b>{overview.metrics.awaiting_quorum}</b></button>
+                  <button onClick={() => navigate("campaigns")}><CalendarCog/>طلبات الأعذار<b>{pendingFreezesCount}</b></button>
+                  <button onClick={() => navigate("transparency")}><Flag/>اعتراضات الحضور<b>{overview.metrics.disputed_count}</b></button>
+                </div>
+              </section>
+              <section className="admin-section"><h2 className="admin-section__heading">سلامة البيانات</h2>
+                <div className="ui-card console-actions">
+                  <button onClick={() => navigate("users")}><Users/>الثقة المطلقة<b>{overview.metrics.absolute_trusted_count}</b></button>
+                  <button onClick={() => navigate("transparency")}><ShieldAlert/>مجموعات معزولة<b>{overview.metrics.sybil_islands_rejected}</b></button>
+                  <button onClick={() => navigate("audit")}><ShieldCheck/>سجل التدقيق<b>{overview.pqc_audit_integrity?.valid && overview.pqc_audit_integrity.complete ? "سليم" : "مراجعة"}</b></button>
+                </div>
+              </section>
+            </div>
+            {checkins.length > 0 && <section className="console-panel">
+              <div className="flex items-center justify-between gap-2"><h2>آخر تسجيلات الحضور</h2>
+                <button className="console-link" onClick={() => navigate("checkins")}>عرض الكل <ArrowLeft size={16}/></button>
+              </div>
+              <div className="mt-4 overflow-auto">
+                <table className="fajr-table text-sm">
+                  <thead><tr><th>الطالب</th><th>المسجد</th><th>تاريخ الحضور</th><th>طريقة التسجيل</th><th>الحالة</th></tr></thead>
+                  <tbody>{checkins.slice(0,5).map(c => {
+                    const status = checkinStatusMeta(c.status);
+                    return <tr key={c.id}><td><strong>{c.student?.name || "—"}</strong></td><td>{c.checked_in_mosque?.name || "—"}</td>
+                      <td><bdi>{c.fajr_date}</bdi></td><td>{methodLabel(c.primary_method)}</td>
+                      <td><span className={"fajr-pill " + status.pillClass}>{status.label}</span></td></tr>;
+                  })}</tbody>
+                </table>
+              </div>
+            </section>}
 
-            <div className="grid grid-cols-1 gap-7 xl:grid-cols-3">
+            <div className="grid min-w-0 grid-cols-1 gap-5 xl:grid-cols-3">
               {/* Mosque Quorum Runs — Mobile Cards + Desktop Pill Row Table */}
-              <section className="min-w-0 xl:col-span-2">
+              <section className="console-panel min-w-0 xl:col-span-2">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="font-display text-lg text-[var(--night)]">
-                    جولات الإجماع اللامركزي للمساجد
+                    جولات التحقق من الحضور
                   </h2>
                   <span className="shrink-0 text-xs font-bold text-[var(--accent-light)]">
                     التحقق المتبادل
@@ -868,25 +634,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
                 </div>
 
                 {overview.recent_quorums.length === 0 ? (
-                  <div className="flex flex-col items-start justify-between gap-4 rounded-[24px] bg-[var(--ivory)] p-5 sm:flex-row sm:items-center sm:p-6">
-                    <div>
-                      <h3 className="font-display text-base text-[var(--night)]">
-                        لا توجد جولات حضور مسجّلة بعد
-                      </h3>
-                      <p className="mt-1 text-sm text-[var(--dusk)]">
-                        أضف أول مسجد ومشرفي الثقة المطلقة لتظهر جولات إجماع الفجر هنا فور بدء الحملة.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigate("mosques");
-                      }}
-                      className="fajr-press min-h-11 w-full shrink-0 rounded-[14px] bg-[var(--amber)] px-5 py-2.5 text-sm font-bold text-[var(--night)] transition hover:brightness-105 sm:w-auto"
-                    >
-                      إضافة أول مسجد
-                    </button>
-                  </div>
+                  <p>تظهر الجولات هنا بعد التحقق من أول مجموعة حضور.</p>
                 ) : (
                   <>
                     <div className="space-y-3 md:hidden">
@@ -984,7 +732,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
               </section>
 
               {/* Mosque Commitment Summary */}
-              <section className="min-w-0">
+              <section className="console-panel min-w-0">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="font-display text-lg text-[var(--night)]">
                     التزام المساجد
@@ -1033,14 +781,7 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
               </section>
             </div>
 
-            {/* Dawn Lantern Architectural Motivation Banner placed after primary live metrics */}
-            <DawnMotivationBanner
-              campaignName={overview.campaign?.name || "حملة رجال الفجر"}
-              todayApproved={overview.metrics.today_approved}
-              totalStudents={overview.metrics.total_students}
-              pointsBase={overview.campaign?.points_base || 10}
-              pointsEarly={overview.campaign?.points_early || 5}
-            />
+
           </div>
         )}
 
@@ -1912,7 +1653,10 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
         {/* TAB 6: MOSQUES & FAJR WINDOWS                                      */}
         {/* ================================================================= */}
         {activeTab === "mosques" && token && (
-          <MosquesPanel token={token} mosques={mosques} loading={loading} onChanged={refreshAll} />
+          <MosquesPanel creating={newMosque} onCreate={() => navigate("mosques", true)} onDismiss={() => {
+            history.replaceState(null, "", "#mosques");
+            setNewMosque(false);
+          }} token={token} mosques={mosques} loading={loading} onChanged={refreshAll} />
         )}
 
         {/* ================================================================= */}
@@ -2067,29 +1811,10 @@ function AdminConsole({ reset, initialMessage }: { reset: (message?: string) => 
   );
 }
 
-function StatCard({
-  label,
-  value,
-  sub,
-  icon,
-  pillClass,
-}: {
-  label: string;
-  value: number;
-  sub: string;
-  icon: React.ReactNode;
-  pillClass: string;
-}) {
-  return (
-    <div className="fajr-card-lift min-w-0 rounded-[20px] bg-[var(--ivory)] p-3 sm:rounded-[24px] sm:p-6">
-      <div className="flex min-h-9 items-center justify-between gap-1.5">
-        <span className="text-xs font-bold leading-5 text-[var(--night)] sm:text-sm">{label}</span>
-        <span className={`fajr-pill ${pillClass} shrink-0 !p-1.5 sm:!p-2`}>{icon}</span>
-      </div>
-      <div className="tabular-nums font-display mt-2 text-2xl text-[var(--night)] sm:mt-3 sm:text-4xl">
-        {value}
-      </div>
-      <div className="mt-1 text-[11px] font-medium leading-5 text-[var(--dusk)] sm:mt-1.5 sm:text-xs">{sub}</div>
-    </div>
-  );
+function StatCard({label, value, icon, tone}: {label: string; value: number; icon: Icon; tone: string}) {
+  return <article className="ui-card admin-metric">
+    <Tile icon={icon} tone={tone}/>
+    <span className="admin-metric__value" dir="auto">{value.toLocaleString("en-US")}</span>
+    <span className="admin-metric__label">{label}</span>
+  </article>;
 }

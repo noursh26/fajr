@@ -22,9 +22,12 @@ try {
   page.on("response", (r) => {
     if (r.url().includes("/api/v1/") && r.status() >= 400) issues.push(`${r.status()} ${new URL(r.url()).pathname}`);
   });
-  await page.route("**/*", (route) =>
-    new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort()
-  );
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const externalMap = env.FAJR_TEST_TILES === "1" && route.request().resourceType() === "image" &&
+      ["https://tile.openstreetmap.org", "https://server.arcgisonline.com"].includes(url.origin);
+    return url.origin === base.origin || externalMap ? route.continue() : route.abort();
+  });
   async function check(name) {
     await page.evaluate(() => document.fonts.ready);
     await page.waitForFunction(() => document.getAnimations().every((a) =>
@@ -111,10 +114,36 @@ try {
     await page.locator('input[name="gate"]').fill(env.ADMIN_GATE_KEY);
   }
   await page.locator('button[type="submit"]').click();
-  const nav = page.locator("#admin-sidebar-nav button");
+  const nav = page.locator("#admin-sidebar-nav a");
   await nav.first().waitFor();
   await page.getByText("تم التسجيل اليوم", { exact: true }).first().waitFor();
   assert.equal(await nav.count(), 8);
+  await nav.nth(6).click();
+  await page.getByRole("button", {name: "إضافة مسجد من الخريطة"}).click();
+  await page.reload();
+  await page.getByRole("dialog").waitFor();
+  assert.equal(new URL(page.url()).hash, "#mosques/new");
+  const place = page.getByLabel("بحث عن مكان على الخريطة");
+  await place.fill("31.95, 35.92");
+  await place.press("Enter");
+  await page.getByText("31.950000, 35.920000").waitFor();
+  await page.locator('[role="dialog"] .leaflet-marker-icon').first().waitFor();
+  if (env.FAJR_TEST_TILES === "1") {
+    await page.locator('[role="dialog"] img.leaflet-tile-loaded').first().waitFor({ timeout: 30000 });
+    await page.waitForLoadState("networkidle");
+  }
+  await check("mosque-location");
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+  await nav.nth(2).click();
+  await page.goBack();
+  await page.locator('#admin-sidebar-nav a[href="#mosques"][aria-current="page"]').waitFor();
+  await page.reload();
+  await page.getByRole("button", {name: "إضافة مسجد من الخريطة"}).waitFor();
+  await nav.first().click();
+  await page.getByRole("button",{name:"تبديل المظهر"}).click();
+  await check("dark");
+  await page.getByRole("button",{name:"تبديل المظهر"}).click();
   // One temporarily unavailable endpoint must not hide the rest of the console.
   const pathToAudit = "**/admin/audit-chain";
   await page.route(pathToAudit, (route) => route.abort());
@@ -126,7 +155,7 @@ try {
   await button("إعادة المحاولة").click();
   await page.getByRole("main").getByRole("button", { name: /تحديث/, disabled: false }).first().waitFor();
   assert.equal(await button("إعادة المحاولة").count(), 0);
-  const menu = page.locator('button[aria-controls="admin-sidebar-nav"]');
+  const menu = page.locator('button[aria-controls="mobile-sections"]');
   for (const small of [false, true]) {
     const prefix = small ? "compact-" : "desktop-";
     if (small) {
@@ -134,15 +163,15 @@ try {
       await narrow();
       await menu.click();
       await page.keyboard.press("Escape");
-      assert.equal(await menu.getAttribute("aria-expanded"), "false");
+      assert.equal(await page.locator("dialog[open]").count(), 0);
       assert(await menu.evaluate((el) => document.activeElement === el));
     }
     for (let i = 0; i < 8; i++) {
       if (small) await menu.click();
-      const item = nav.nth(i);
+      const item = (small ? page.locator("#mobile-sections a") : nav).nth(i);
       await item.click();
       await page.waitForFunction(() => document.activeElement?.tagName === "H1");
-      assert.equal(await item.getAttribute("aria-current"), "page");
+      assert.equal(await nav.nth(i).getAttribute("aria-current"), "page");
       await page.waitForLoadState("networkidle");
       await check(prefix + i);
       const duration=page.locator('input[name="duration"]').first();
