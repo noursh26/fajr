@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
 
 final class ConsoleSession
@@ -22,6 +23,7 @@ final class ConsoleSession
         }
 
         $secure = ! app()->environment('local', 'testing') || $request->isSecure();
+        // The Laravel cookie helper inherits SESSION_DOMAIN, forbidden for __Host- cookies.
         $name = $secure ? '__Host-fajr-console' : 'fajr-console-local';
         $gate = (string) config('fajr.admin_gate_key', '');
         if ($request->is('api/v1/auth/login') && $nonce === 'start') {
@@ -43,7 +45,7 @@ final class ConsoleSession
             $response->setData([...$data, 'console_id' => $id]);
             $response->headers->set('Cache-Control', 'private, no-store');
 
-            return $response->withCookie(cookie($name, $payload, 720, '/', null, $secure, true, false, 'strict'));
+            return $response->withCookie(Cookie::create($name, $payload, now()->addHours(12), secure: $secure, sameSite: Cookie::SAMESITE_STRICT));
         }
 
         if (! $request->is('api/v1/admin/*', 'api/v1/auth/logout')) {
@@ -68,7 +70,7 @@ final class ConsoleSession
         $response = $next($request);
         $response->headers->set('Cache-Control', 'private, no-store');
         if ($request->is('api/v1/auth/logout') && $response instanceof JsonResponse) {
-            $response->withCookie(cookie($name, '', -1, '/', null, $secure, true, false, 'strict'));
+            $response->withCookie(Cookie::create($name, null, 1, secure: $secure, sameSite: Cookie::SAMESITE_STRICT));
         }
 
         return $response;
