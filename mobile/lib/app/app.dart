@@ -90,7 +90,7 @@ class _SessionGateState extends State<SessionGate> {
         // Refresh quietly in the background (offline pack, streak, points).
         // Guard against restoring a session if the user logged out while refresh was in flight.
         services.backend.refreshSession(s).then((updated) {
-          if (services.session.session?.userId == s.userId) {
+          if (services.session.session?.token == s.token) {
             services.session.set(updated);
           }
         }).catchError((Object error) async {

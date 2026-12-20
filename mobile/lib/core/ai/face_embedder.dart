@@ -36,7 +36,7 @@ class SFaceEmbedder implements FaceEmbedder {
       final session = await OnnxRuntime().createSessionFromAsset(asset, options: options);
       return SFaceEmbedder._(session);
     } catch (e) {
-      debugPrint('SFace unavailable, using geometric fallback: $e');
+      if (kDebugMode) debugPrint('SFace unavailable, using geometric fallback: $e');
       return null;
     }
   }

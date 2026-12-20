@@ -16,6 +16,7 @@ import '../mesh/mesh_pack_vault.dart';
 import '../sync/offline_outbox_service.dart';
 import '../time/offline_clock_service.dart';
 import 'fajr_backend.dart';
+import 'fajr_client.dart';
 import 'models.dart';
 
 /// Production backend: Laravel `/api/v1` over Dio, with hardware Ed25519 device binding,
@@ -44,19 +45,7 @@ class HttpFajrBackend implements FajrBackend {
         _meshVault = meshVault,
         _clock = clock,
         _outbox = outbox,
-        _dio = dio ??
-            Dio(BaseOptions(
-              baseUrl: apiBaseUrl,
-              connectTimeout: const Duration(seconds: 10),
-              receiveTimeout: const Duration(seconds: 15),
-              headers: const {'Accept': 'application/json', 'Content-Type': 'application/json'},
-            )) {
-    // Lets the server tell an outdated install to update instead of failing silently.
-    _dio.options.headers['X-Fajr-App-Build'] = '$appBuild';
-  }
-
-  /// CI build number (`--dart-define=FAJR_APP_BUILD`); 0 for local/dev builds.
-  static const int appBuild = int.fromEnvironment('FAJR_APP_BUILD');
+        _dio = fajrClient(apiBaseUrl, client: dio);
 
   String get _platform {
     if (kIsWeb) return 'android';
@@ -95,13 +84,13 @@ class HttpFajrBackend implements FajrBackend {
       final body = e.response?.data;
       if (body is Map) {
         final errors = body['errors'];
-        String? msg = body['message'] as String?;
+        String? msg = body['message'] is String ? body['message'] as String : null;
         if (errors is Map && errors.isNotEmpty) {
           final first = errors.values.first;
           if (first is List && first.isNotEmpty) msg = '${first.first}';
         }
         if (msg != null && msg.isNotEmpty) {
-          throw BackendException(msg, code: body['code'] as String?, status: e.response?.statusCode);
+          throw BackendException(msg, code: body['code'] is String ? body['code'] as String : null, status: e.response?.statusCode);
         }
       }
       throw BackendException(fallback, status: e.response?.statusCode);
@@ -115,7 +104,7 @@ class HttpFajrBackend implements FajrBackend {
     unawaited(_retryRevocations());
     final token = data['token'] as String;
     final user = (data['user'] as Map).cast<String, dynamic>();
-    _setToken(token, (user['id'] as num).toInt());
+    if (token.trim().isEmpty) throw const BackendException('تعذّر بدء جلسة آمنة.');
 
     if (data['ble_ephemeral_seed'] is String) await _crypto.saveBleSeed(data['ble_ephemeral_seed'] as String);
     if (data['server_utc_ms'] is num) await _clock.anchorToServerUtc((data['server_utc_ms'] as num).toInt());
@@ -137,12 +126,20 @@ class HttpFajrBackend implements FajrBackend {
       totalPoints: 0,
     );
     _session = session;
+    _setToken(token, session.userId);
     try {
       session = await refreshSession(session);
-    } catch (_) {
-      // Offline pack can be fetched later; the account itself is ready.
+    } on BackendException catch (error) {
+      // A late response must never restore or clear another login.
+      if (_session?.token != token) rethrow;
+      if (error.status == 401 || error.status == 403 || error.status == 426) {
+        await logout();
+        rethrow;
+      }
+      // A temporary pack outage does not invalidate a successful login.
+      await _persist(session);
     }
-    await _persist(session);
+    if (_session?.token != token) throw const BackendException('انتهت الجلسة.');
     return session;
   }
 

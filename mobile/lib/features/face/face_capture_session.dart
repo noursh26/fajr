@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import '../../core/ai/face_analyzer.dart';
 import '../../core/ai/liveness.dart';
 import '../../core/api/models.dart';
+import '../../core/platform/screen_security_service.dart';
 
 enum FaceScanMode {
   /// Full challenge (centre, both turns, blink) — used to register a face.
@@ -36,6 +37,7 @@ class FaceCaptureSession extends ChangeNotifier {
 
   FaceCaptureSession({required this.mode, required this.onCaptured, this.validator}) {
     challenge = _newChallenge();
+    unawaited(ScreenSecurityService.enableScreenshotProtection());
   }
 
   final _analyzer = FaceAnalyzer();
@@ -201,6 +203,7 @@ class FaceCaptureSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(ScreenSecurityService.disableScreenshotProtection());
     _clock?.cancel();
     unawaited(_release());
     _analyzer.dispose();

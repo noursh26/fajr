@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:workmanager/workmanager.dart';
@@ -17,7 +18,7 @@ import 'core/time/offline_clock_service.dart';
 import 'features/checkin/peer_qr_ring.dart';
 import 'features/face/face_scan_screen.dart';
 
-const _apiUrl = String.fromEnvironment('FAJR_API_URL', defaultValue: 'http://10.0.2.2:8000/api/v1');
+const _apiUrl = String.fromEnvironment('FAJR_API_URL', defaultValue: kDebugMode ? 'http://10.0.2.2:8000/api/v1' : 'https://fajr.nourxtech.com/api/v1');
 const _bgSyncTaskName = 'fajr_background_outbox_sync';
 
 @pragma('vm:entry-point')

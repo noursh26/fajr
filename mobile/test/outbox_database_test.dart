@@ -5,7 +5,9 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:fajr_mobile/app/checkin_engine.dart';
+import 'package:fajr_mobile/core/api/fajr_client.dart';
 import 'package:fajr_mobile/core/api/http_fajr_backend.dart';
+import 'package:fajr_mobile/core/api/models.dart';
 import 'package:fajr_mobile/core/ble/mosque_mesh_service.dart';
 import 'package:fajr_mobile/core/crypto/ble_token_service.dart';
 import 'package:fajr_mobile/core/location/mosque_fence.dart';
@@ -71,6 +73,44 @@ void main() {
     await databaseFactory.deleteDatabase('${dir.path}/fajr_offline.db');
     await dir.delete(recursive: true);
   });
+
+  test('credential transport blocks remote HTTP and redirects, including background sync', () {
+    expect(() => fajrClient('http://example.test/api/v1'), throwsArgumentError);
+    expect(() => fajrClient('https://user@example.test/api/v1'), throwsArgumentError);
+    expect(dio.options.followRedirects, isFalse);
+    expect(dio.options.headers['X-Fajr-App-Build'], '$appBuild');
+  });
+
+  for (final status in [401, 403, 426, 503]) {
+    test('initial pack HTTP $status respects session validity', () async {
+      queue.clearAuthToken();
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        if (options.path == '/auth/login') {
+          handler.resolve(Response(requestOptions: options, statusCode: 200, data: {
+            'token': '7|new-session',
+            'user': {'id': 7, 'mosque_id': 1},
+          }));
+        } else {
+          handler.next(options);
+        }
+      }));
+      transport.code = status;
+      transport.body = {'message': 'pack unavailable', 'code': 123};
+      final api = HttpFajrBackend(apiBaseUrl: base, crypto: crypto, clock: OfflineClockService(), outbox: queue, dio: dio);
+      final login = api.loginWithPin(identifier: 'demo', pin: '1234');
+      if (status == 503) {
+        expect((await login).token, '7|new-session');
+        expect((await api.restoreSession())?.token, '7|new-session');
+        expect(queue.hasAuthToken, isTrue);
+      } else {
+        await expectLater(login, throwsA(isA<BackendException>().having((e) => e.status, 'status', status)));
+        expect(await api.restoreSession(), isNull);
+        expect(queue.hasAuthToken, isFalse);
+      }
+      expect(transport.sent.first.path, '/bootstrap/offline-pack');
+      expect(transport.sent.first.followRedirects, isFalse);
+    });
+  }
 
   test('encrypted SQLite queue survives a fresh open and clears only after a real acknowledgement', () async {
     await queue.enqueueOutboxPayload(idempotencyKey: key, payload: payload);

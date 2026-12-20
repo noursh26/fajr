@@ -1,14 +1,18 @@
 import 'package:flutter/services.dart';
 
 /// Native Platform Bridge for:
-/// 1. `FLAG_SECURE` screen-capture protection on QR screens (Android).
+/// 1. `FLAG_SECURE` screen-capture protection on QR and face capture screens (Android).
 /// 2. Hardware `SystemClock.elapsedRealtime()` & `BOOT_COUNT` snapshot for tamper-proof offline clocks.
 class ScreenSecurityService {
   static const _screenChannel = MethodChannel('app.fajr/screen_security');
   static const _clockChannel = MethodChannel('app.fajr/monotonic_clock');
   static const _bleChannel = MethodChannel('app.fajr/ble_mesh');
 
+  // Face and QR routes can overlap during navigation.
+  static int _protectedViews = 0;
+
   static Future<void> enableScreenshotProtection() async {
+    if (++_protectedViews != 1) return;
     try {
       await _screenChannel.invokeMethod('enableSecure');
     } catch (_) {
@@ -17,6 +21,7 @@ class ScreenSecurityService {
   }
 
   static Future<void> disableScreenshotProtection() async {
+    if (_protectedViews == 0 || --_protectedViews != 0) return;
     try {
       await _screenChannel.invokeMethod('disableSecure');
     } catch (_) {}

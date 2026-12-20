@@ -8,6 +8,8 @@ import 'package:fajr_mobile/core/api/models.dart';
 import 'package:fajr_mobile/core/crypto/ble_token_service.dart';
 import 'package:fajr_mobile/core/sync/offline_outbox_service.dart';
 import 'package:fajr_mobile/core/time/offline_clock_service.dart';
+import 'package:fajr_mobile/core/platform/screen_security_service.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 
 class _StubAdapter implements HttpClientAdapter {
@@ -27,6 +29,23 @@ class _StubAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  testWidgets('capture protection stays active until both QR and face views close', (tester) async {
+    const channel = MethodChannel('app.fajr/screen_security');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await ScreenSecurityService.enableScreenshotProtection();
+    await ScreenSecurityService.enableScreenshotProtection();
+    await ScreenSecurityService.disableScreenshotProtection();
+    expect(calls, ['enableSecure']);
+    await ScreenSecurityService.disableScreenshotProtection();
+    expect(calls, ['enableSecure', 'disableSecure']);
+  });
+
   group('OfflineOutboxService production guards', () {
     test('isOnline treats empty list and [none] as offline, mixed wifi+none as online', () {
       expect(OfflineOutboxService.isOnline(const []), isFalse);

@@ -7,6 +7,7 @@ import 'package:cryptography/cryptography.dart' show SecretBoxAuthenticationErro
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../api/fajr_client.dart';
 import '../crypto/ble_token_service.dart';
 
 class SyncedSelfCheckinOutcome {
@@ -110,18 +111,7 @@ class OfflineOutboxService {
     required BleTokenService crypto,
     Dio? dio,
   })  : _crypto = crypto,
-        _dio = dio ??
-            Dio(
-              BaseOptions(
-                baseUrl: apiBaseUrl,
-                connectTimeout: const Duration(seconds: 10),
-                receiveTimeout: const Duration(seconds: 15),
-                headers: const {
-                  'Accept': 'application/json',
-                  'Content-Type': 'application/json',
-                },
-              ),
-            );
+        _dio = fajrClient(apiBaseUrl, client: dio);
 
   bool get hasAuthToken {
     final auth = _dio.options.headers['Authorization'];

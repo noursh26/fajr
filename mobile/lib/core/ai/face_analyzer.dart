@@ -149,7 +149,7 @@ class FaceAnalyzer {
     } catch (e) {
       consecutiveErrors++;
       lastError = e;
-      debugPrint('FaceAnalyzer error: $e');
+      if (kDebugMode) debugPrint('FaceAnalyzer error: $e');
       return FaceObservation.none;
     }
   }
